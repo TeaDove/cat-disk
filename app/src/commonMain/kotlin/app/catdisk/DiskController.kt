@@ -116,10 +116,11 @@ internal class DiskController(
         check(inventory.traversalFinished) { "Rescan to finish the inventory before analyzing photos." }
         val current = requireNotNull(source)
         val tree = requireNotNull(access) { "Select an accessible folder before analyzing photos" }
+        val fileCount = files.asSequence().map(Entry::id).distinct().count()
         val results = background {
             analyzePhotos(tree, platform.model, catalog, current, files, { cancelling }) { count ->
-                work = Work("Analyzing photos · $count of ${files.size} files", true,
-                    count.toFloat() / files.size.coerceAtLeast(1))
+                work = Work("Analyzing photos · $count of $fileCount files", true,
+                    count.toFloat() / fileCount.coerceAtLeast(1))
             }
         }
         draft = background { buildDraft(results, reviews, catalog.series(current.id), platform) }

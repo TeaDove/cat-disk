@@ -17,10 +17,18 @@ internal suspend fun analyzePhotos(
 ): List<PhotoResult> = model.open().use { embedder ->
     val labels = labelPrompts.mapValues { (_, prompt) -> embedder.text(prompt) }
     buildList {
-        for ((index, entry) in files.withIndex()) {
+        val identities = files.groupBy(Entry::id)
+        for ((index, aliases) in identities.values.withIndex()) {
             currentCoroutineContext().ensureActive()
             if (cancelled()) break
-            analyzePhoto(tree, embedder, labels, catalog, source, entry)?.let(::add)
+            val result = firstPhoto(aliases) { entry ->
+                analyzePhoto(tree, embedder, labels, catalog, source, entry)
+            }
+            if (result != null) {
+                catalog.saveAnalysis(source.id, result.entry.id, CACHE_REVISION,
+                    requireNotNull(result.analysis), result.entry.capturedMs)
+                add(result)
+            }
             progress(index + 1)
         }
     }
@@ -34,28 +42,19 @@ private fun analyzePhoto(
     source: Source,
     entry: Entry,
 ): PhotoResult? {
-    val kind = try {
-        tree.imageCandidate(entry)
-    } catch (error: Exception) {
-        if (error is CancellationException) throw error
-        return storeResult(catalog, source, entry, Analysis(AnalysisState.UNREADABLE, detail = error.message))
-    }
-    when (kind) {
-        ImageCandidate.NOT_IMAGE -> return null
-        ImageCandidate.UNSUPPORTED -> return storeResult(catalog, source, entry, Analysis(AnalysisState.UNSUPPORTED))
-        ImageCandidate.SUPPORTED -> Unit
-    }
+    val candidate = photoCandidate(tree, entry) ?: return null
+    if (candidate.analysis != null) return candidate
 
     val cached = catalog.analysis(source.id, entry.id, CACHE_REVISION)
     val decoded = try {
         tree.image(entry, 512)
     } catch (error: Exception) {
         if (error is CancellationException) throw error
-        return storeResult(catalog, source, entry, Analysis(AnalysisState.UNREADABLE, detail = error.message))
+        return PhotoResult(entry, Analysis(AnalysisState.UNREADABLE, detail = error.message))
     }
 
     if (cached?.embedding != null && cached.fingerprint == decoded.fingerprint) {
-        return storeResult(catalog, source, entry.copy(capturedMs = decoded.capturedMs), cached)
+        return PhotoResult(entry.copy(capturedMs = decoded.capturedMs), cached)
     }
 
     val result = try {
@@ -67,15 +66,23 @@ private fun analyzePhoto(
         if (error is CancellationException) throw error
         Analysis(AnalysisState.FAILED, decoded.fingerprint, detail = error.message)
     }
-    return storeResult(catalog, source, entry.copy(capturedMs = decoded.capturedMs), result)
+    return PhotoResult(entry.copy(capturedMs = decoded.capturedMs), result)
 }
 
-private fun storeResult(catalog: Catalog, source: Source, entry: Entry, result: Analysis): PhotoResult {
-    catalog.saveAnalysis(source.id, entry.id, CACHE_REVISION, result, entry.capturedMs)
-    return PhotoResult(entry, result)
+internal fun manualPhotos(tree: TreeAccess, files: List<Entry>): List<PhotoResult> =
+    files.groupBy(Entry::id).values.mapNotNull { aliases -> firstPhoto(aliases) { photoCandidate(tree, it) } }
+
+private inline fun firstPhoto(aliases: List<Entry>, inspect: (Entry) -> PhotoResult?): PhotoResult? {
+    var unreadable: PhotoResult? = null
+    for (entry in aliases) {
+        val result = inspect(entry) ?: continue
+        if (result.analysis?.state != AnalysisState.UNREADABLE) return result
+        if (unreadable == null) unreadable = result
+    }
+    return unreadable
 }
 
-internal fun manualPhotos(tree: TreeAccess, files: List<Entry>): List<PhotoResult> = files.mapNotNull { entry ->
+private fun photoCandidate(tree: TreeAccess, entry: Entry): PhotoResult? =
     try {
         when (tree.imageCandidate(entry)) {
             ImageCandidate.SUPPORTED -> PhotoResult(entry)
@@ -86,4 +93,3 @@ internal fun manualPhotos(tree: TreeAccess, files: List<Entry>): List<PhotoResul
         if (error is CancellationException) throw error
         PhotoResult(entry, Analysis(AnalysisState.UNREADABLE, detail = error.message))
     }
-}

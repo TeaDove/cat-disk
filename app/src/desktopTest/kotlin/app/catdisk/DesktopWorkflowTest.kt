@@ -48,7 +48,7 @@ class DesktopWorkflowTest {
             val tree = platform.tree(source)
             val inventory = scan(tree) {}
             catalog.saveInventory(source.id, inventory)
-            val map = DiskIndex(inventory.entries, emptyMap())
+            val map = DiskIndex(inventory, emptyMap())
             assertEquals(8, map.totals(null).files, inventory.gaps.toString())
             assertEquals(media.walkTopDown().filter(File::isFile).sumOf(File::length), map.totals(null).bytes)
 
@@ -201,7 +201,7 @@ class DesktopWorkflowTest {
             )
 
             val folder = inventory.entries.single(Entry::folder)
-            val scoped = review(DiskIndex(inventory.entries, emptyMap()).files(folder.id))
+            val scoped = review(DiskIndex(inventory, emptyMap()).files(folder.id))
             assertEquals(setOf(group.id), scoped.readOnlySeriesIds)
             assertEquals(ReviewBatch(), scoped.move(members, null).batch())
 
@@ -218,6 +218,68 @@ class DesktopWorkflowTest {
             assertTrue(full.readOnlySeriesIds.isEmpty())
             catalog.apply(source.id, full.edit(full.groups.single().copy(title = "Changed")).batch())
             assertEquals(group.copy(title = "Changed"), catalog.series(source.id).single())
+        }
+    }
+
+    @Test
+    fun childScopeAndRootReviewUseAnAccessibleHardLinkOnce() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media"))
+            val first = Files.createDirectory(media.resolve("A")).resolve("photo.jpg")
+            val second = Files.createDirectory(media.resolve("B")).resolve("photo.jpg")
+            jpeg(first.toFile(), Color.BLUE, "2024:02:29 10:00:00")
+            try {
+                Files.createLink(second, first)
+            } catch (error: IOException) {
+                if (!System.getProperty("os.name").startsWith("Windows")) throw error
+                assumeNoException(error)
+            }
+
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val source = Source("fixture", media.toString(), "Fixture")
+            val tree = platform.tree(source)
+            val inventory = scan(tree) {}
+            if (System.getProperty("os.name").startsWith("Windows")) {
+                assumeTrue(inventory.entries.filterNot(Entry::folder).none { it.id.startsWith("path:") })
+            }
+            assertEquals(1, inventory.fileAliases.size)
+            val index = DiskIndex(inventory, emptyMap())
+            assertEquals(1, index.totals(null).files)
+            assertEquals(Files.size(first), index.totals(null).bytes)
+            val folder = inventory.entries.single { it.path == "B" }
+            val catalog = Catalog(platform.catalogPath)
+            catalog.saveSource(source)
+            catalog.saveInventory(source.id, inventory)
+
+            val scoped = analyzePhotos(tree, PixelModel, catalog, source, index.files(folder.id), { false }) {}
+            assertEquals("B/photo.jpg", scoped.single().entry.path)
+            assertNotNull(scoped.single().analysis?.embedding)
+
+            Files.delete(first)
+            val progress = mutableListOf<Int>()
+            val after = analyzePhotos(tree, PixelModel, catalog, source, index.files(null), { false }, progress::add)
+            assertEquals(listOf(1), progress)
+            assertEquals(scoped.single().entry.id, after.single().entry.id)
+            assertEquals("B/photo.jpg", after.single().entry.path)
+            assertNotNull(after.single().analysis?.embedding)
+            assertEquals(1, catalog.inventory(source.id).entries.count { !it.folder })
+        }
+    }
+
+    @Test
+    fun reportsPhotoshopFilesByExtensionAndSignature() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media")).toFile()
+            File(media, "small.PSD").createNewFile()
+            File(media, "large.psb").createNewFile()
+            for (version in 1..2) {
+                File(media, "document-$version").writeBytes("8BPS".encodeToByteArray() + byteArrayOf(0, version.toByte()))
+            }
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val tree = platform.tree(Source("fixture", media.path, "Fixture"))
+            val results = manualPhotos(tree, scan(tree) {}.entries)
+            assertEquals(4, results.size)
+            assertTrue(results.all { it.analysis?.state == AnalysisState.UNSUPPORTED })
         }
     }
 
@@ -306,7 +368,7 @@ class DesktopWorkflowTest {
             val inventory = scan(tree) {}
             catalog.saveSource(source)
             catalog.saveInventory(source.id, inventory)
-            val results = analyzePhotos(tree, platform.model, catalog, source, DiskIndex(inventory.entries, emptyMap())
+            val results = analyzePhotos(tree, platform.model, catalog, source, DiskIndex(inventory, emptyMap())
                 .files(null), { false }) {}
             val valid = results.filter { it.analysis?.embedding != null }
             assertEquals(5, valid.size, results.joinToString { "${it.entry.name}: ${it.analysis?.detail ?: it.analysis?.state}" })

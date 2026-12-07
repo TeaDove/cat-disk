@@ -75,7 +75,7 @@ jobs:
           test "$actual" = "$expected"
           mv "$model.part" "$model"
 
-      - name: Test real inference and build installer
+      - name: Test and build installer
         shell: bash
         env:
           PACKAGE_TASK: ${{ matrix.task }}
@@ -84,14 +84,19 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             gradle_command=(cmd.exe /c gradlew.bat)
           fi
-          MSYS2_ARG_CONV_EXCL='*' "${gradle_command[@]}" --no-daemon --console=plain --continue \
+          CAT_DISK_TEST_APP_DIR='' MSYS2_ARG_CONV_EXCL='*' "${gradle_command[@]}" --no-daemon --console=plain --continue \
             :app:desktopTest ":app:$PACKAGE_TASK" 2>&1 | tee "$CAT_DISK_CI_OUTPUT/gradle.log"
 
-      - name: Launch installer contents and verify bundled inference
+      - name: Set smoke-test desktop resolution
+        shell: pwsh
+        run: |
+          if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
+            Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          }
+
+      - name: Exercise the installed application
         shell: bash
-        env:
-          PACKAGE_EXTENSION: ${{ matrix.extension }}
-        run: bash .github/native-smoke.sh "$PACKAGE_EXTENSION"
+        run: bash .github/native-smoke.sh
 
       - name: Upload installer
         if: always()

@@ -51,7 +51,7 @@ private val supportedExtensions = setOf("jpeg", "jpg", "jpe", "jfif", "png", "we
 private val unsupportedExtensions = setOf(
     "apng", "avif", "bmp", "cr2", "cr3", "dng", "gif", "heic", "heif", "ico",
     "j2c", "j2k", "jp2", "jpc", "jpf", "jph", "jpm", "jpx", "jxl", "nef", "orf",
-    "pam", "pbm", "pfm", "pgm", "pnm", "ppm", "raf", "raw", "svg", "tif", "tiff",
+    "pam", "pbm", "pfm", "pgm", "pnm", "ppm", "psb", "psd", "raf", "raw", "svg", "tif", "tiff",
 )
 private val netpbmHeader = Regex("""^(?:P[1-6]\s+[0-9#]|P7[ \t]*\r?\n|P[Ff]\s+[0-9])""")
 
@@ -64,7 +64,7 @@ private fun supportedSignature(header: ByteArray): Boolean {
 
 private fun unsupportedSignature(header: ByteArray): Boolean {
     val fields = header.toString(Charsets.ISO_8859_1)
-    return fields.startsWith("GIF8") || fields.startsWith("BM") ||
+    return fields.startsWith("GIF8") || fields.startsWith("BM") || fields.startsWith("8BPS") ||
         fields.startsWith("II*\u0000") || fields.startsWith("MM\u0000*") ||
         fields.startsWith("\u0000\u0000\u0000\u000CjP  \r\n\u0087\n") ||
         fields.startsWith("\u00ffO\u00ffQ") || netpbmHeader.containsMatchIn(fields) ||

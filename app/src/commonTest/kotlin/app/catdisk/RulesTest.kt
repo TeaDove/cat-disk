@@ -36,7 +36,7 @@ class RulesTest {
         assertTrue(inventory.traversalFinished)
         assertEquals(listOf("missing"), inventory.gaps.map(Gap::path))
         assertEquals("folder/original", inventory.entries.single { it.id == "z" }.path)
-        val index = DiskIndex(inventory.entries, mapOf("z" to Review(FileStatus.PROTECTED, "person", listOf("car"))))
+        val index = DiskIndex(inventory, mapOf("z" to Review(FileStatus.PROTECTED, "person", listOf("car"))))
         assertEquals(Totals(3, 3, 1), index.totals(null))
         assertEquals(index.totals(null), index.statusTotals.values.reduce(Totals::plus))
         assertEquals(Totals(3, 1, 0), index.statusTotals[FileStatus.PROTECTED])
@@ -78,6 +78,33 @@ class RulesTest {
         ), actual)
         val noMajority = proposeSeries(listOf(photo("car", 0), photo("sun", 2, tag = "sunset"))) { "2026-01-02 12:00" }
         assertEquals("Photo series - 2026-01-02 12:00", noMajority.single().title)
+    }
+
+    @Test
+    fun reviewUsesScopeAliasesAndSkipsUnreadableEarlierPaths() = runBlocking {
+        val tree = object : TreeAccess {
+            override fun children(folder: Entry?) = Children(when (folder?.id) {
+                null -> listOf(Child("a", "A", true, null, null), Child("b", "B", true, null, null))
+                else -> listOf(Child("photo", "photo.jpg", false, 10, null))
+            })
+
+            override fun volume() = Volume(null, null)
+            override fun imageCandidate(entry: Entry): ImageCandidate {
+                check(entry.path.startsWith("B/")) { "First alias unavailable" }
+                return ImageCandidate.SUPPORTED
+            }
+
+            override fun image(entry: Entry, longestEdge: Int): DecodedPhoto = error("No image")
+        }
+        val inventory = scan(tree) {}
+        val index = DiskIndex(inventory, emptyMap())
+        assertEquals(1, index.totals(null).files)
+        assertEquals(1, index.statusTotals.getValue(FileStatus.REVIEW).files)
+        assertEquals(listOf("A/photo.jpg"), inventory.entries.filterNot(Entry::folder).map(Entry::path))
+        assertEquals(listOf("B/photo.jpg"), inventory.fileAliases.map(Entry::path))
+        assertEquals("B/photo.jpg", manualPhotos(tree, index.files("b")).single().entry.path)
+        assertEquals("B/photo.jpg", manualPhotos(tree, index.files(null)).single().entry.path)
+        assertEquals(AnalysisState.UNREADABLE, manualPhotos(tree, index.files("a")).single().analysis?.state)
     }
 
     @Test

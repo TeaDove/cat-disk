@@ -24,6 +24,7 @@ data class Inventory(
     val entries: List<Entry> = emptyList(),
     val gaps: List<Gap> = emptyList(),
     val traversalFinished: Boolean = false,
+    val fileAliases: List<Entry> = emptyList(),
 ) {
     val complete get() = traversalFinished && gaps.isEmpty()
 }
@@ -51,9 +52,10 @@ suspend fun scan(
 
     val gaps = mutableListOf<Gap>()
     val entries = mutableListOf<Entry>()
+    val aliases = mutableListOf<Entry>()
     val visited = hashSetOf<String>()
     val pending = ArrayDeque<Pending>()
-    val snapshot = { finished: Boolean -> Inventory(entries.toList(), gaps.toList(), finished) }
+    val snapshot = { finished: Boolean -> Inventory(entries.toList(), gaps.toList(), finished, aliases.toList()) }
     fun enqueue(parent: Entry?) {
         val batch = try {
             tree.children(parent)
@@ -76,10 +78,12 @@ suspend fun scan(
             if (cancelled()) return snapshot(false)
             val (parent, child) = pending.removeLast()
             val path = parent?.let { "${it.path}/${child.name}" } ?: child.name
+            val entry = Entry(child.identity, parent?.id, path, child.folder, child.bytes, child.modifiedMs)
             if (visited.add(child.identity)) {
-                val entry = Entry(child.identity, parent?.id, path, child.folder, child.bytes, child.modifiedMs)
                 entries += entry
                 if (entry.folder) enqueue(entry)
+            } else if (!entry.folder) {
+                aliases += entry
             }
             if (lastPublish.elapsedNow().inWholeMilliseconds >= 200) {
                 publish(snapshot(false))
@@ -124,11 +128,12 @@ data class Totals(val bytes: Long = 0, val files: Int = 0, val unknown: Int = 0)
 
 data class MapEntry(val entry: Entry, val totals: Totals)
 
-class DiskIndex(entries: List<Entry>, reviews: Map<String, Review>) {
-    private val byParent = entries.groupBy(Entry::parentId)
-    private val byId = entries.associateBy(Entry::id)
+class DiskIndex(inventory: Inventory, reviews: Map<String, Review>) {
+    private val byParent = inventory.entries.groupBy(Entry::parentId)
+    private val aliasesByParent = inventory.fileAliases.groupBy(Entry::parentId)
+    private val byId = inventory.entries.associateBy(Entry::id)
     private val sizes = mutableMapOf<String?, Totals>()
-    val statusEntries = entries.asSequence().filterNot(Entry::folder)
+    val statusEntries = inventory.entries.asSequence().filterNot(Entry::folder)
         .groupBy { reviews[it.id]?.status ?: FileStatus.REVIEW }
     val statusTotals: Map<FileStatus, Totals>
 
@@ -165,11 +170,14 @@ class DiskIndex(entries: List<Entry>, reviews: Map<String, Review>) {
     fun files(folder: String?): List<Entry> {
         val pending = ArrayDeque<Entry>()
         val files = mutableListOf<Entry>()
-        byParent[folder].orEmpty().asReversed().forEach(pending::addLast)
+        fun enqueue(id: String?) {
+            aliasesByParent[id].orEmpty().asReversed().forEach(pending::addLast)
+            byParent[id].orEmpty().asReversed().forEach(pending::addLast)
+        }
+        enqueue(folder)
         while (pending.isNotEmpty()) {
             val entry = pending.removeLast()
-            if (entry.folder) byParent[entry.id].orEmpty().asReversed().forEach(pending::addLast)
-            else files += entry
+            if (entry.folder) enqueue(entry.id) else files += entry
         }
         return files
     }

@@ -45,7 +45,7 @@ internal fun DiskMap(disk: DiskController, source: Source, onDownload: () -> Uni
     var selected by remember { mutableStateOf<Entry?>(null) }
     var showGaps by remember { mutableStateOf(false) }
     val inventory = disk.inventory
-    val index = remember(inventory.entries, disk.reviews) { DiskIndex(inventory.entries, disk.reviews) }
+    val index = remember(inventory, disk.reviews) { DiskIndex(inventory, disk.reviews) }
     val trail = index.ancestors(location.folder)
     val map = remember(index, location) { slices(index, location) }
     val chart = remember(index, location) {
