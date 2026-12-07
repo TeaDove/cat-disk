@@ -113,6 +113,7 @@ internal class DiskController(
     }
 
     fun analyze(files: List<Entry>) = run(Work("Preparing local inference", true)) {
+        check(inventory.traversalFinished) { "Rescan to finish the inventory before analyzing photos." }
         val current = requireNotNull(source)
         val tree = requireNotNull(access) { "Select an accessible folder before analyzing photos" }
         val results = background {

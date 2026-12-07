@@ -184,8 +184,8 @@ private fun SeriesCard(
             OutlinedTextField(group.title, { disk.updateDraft(draft.edit(group.copy(title = it))) },
                 Modifier.fillMaxWidth(), label = { Text("Series title") }, singleLine = true, enabled = enabled)
             val groupStatus = when (members.size) {
-                0 -> "Series will be removed"
-                1 -> "One photo · kept standalone"
+                0 -> "No photos in draft"
+                1 -> "One photo in draft"
                 else -> "${members.size} photos"
             }
             Text(groupStatus, style = MaterialTheme.typography.labelLarge)

@@ -67,14 +67,14 @@ private val unsupportedExtensions = setOf(
 )
 
 private fun supportedSignature(header: ByteArray): Boolean {
-    val fields = header.decodeToString()
+    val fields = header.toString(Charsets.ISO_8859_1)
     return header.size >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() ||
         header.size >= 8 && header[0] == 0x89.toByte() && fields.drop(1).startsWith("PNG") ||
         fields.startsWith("RIFF") && fields.drop(8).startsWith("WEBP")
 }
 
 private fun unsupportedSignature(header: ByteArray): Boolean {
-    val fields = header.decodeToString()
+    val fields = header.toString(Charsets.ISO_8859_1)
     return fields.startsWith("GIF8") || fields.startsWith("BM") ||
         fields.startsWith("II*\u0000") || fields.startsWith("MM\u0000*") ||
         header.size >= 16 && fields.drop(4).startsWith("ftyp") &&

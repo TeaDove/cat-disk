@@ -53,22 +53,14 @@ data class PhotoReviewDraft(
 
         for (group in groups.filter(SeriesDraft::include)) {
             val original = saved[group.id]
-            if (original?.members == group.members && original.title == group.title) continue
-            val members = if (group.members.size >= 2) group.members else emptySet()
-            for (removed in original?.members.orEmpty() - members) {
-                val destination = groupByMember[removed]
-                if (destination?.include != false) assignments[removed] = null
+            val originalMembers = original?.members.orEmpty()
+            val restored = originalMembers.filter { groupByMember[it]?.include == false }
+            val members = (group.members - excludedMembers + restored).takeIf { it.size >= 2 }.orEmpty()
+            for (removed in originalMembers - members) {
+                if (removed !in assignments) assignments[removed] = null
             }
-        }
-
-        for (group in groups.filter { it.include && it.members.size >= 2 }) {
-            val original = saved[group.id]
-            val allowed = group.members - excludedMembers
-            if (allowed.size < 2) continue
-            if (original?.title != group.title) titles[group.id] = group.title
-            for (member in allowed) {
-                if (member !in original?.members.orEmpty()) assignments[member] = group.id
-            }
+            if (members.isNotEmpty() && original?.title != group.title) titles[group.id] = group.title
+            for (added in members - originalMembers) assignments[added] = group.id
         }
         return ReviewBatch(metadata, assignments, titles)
     }
@@ -82,7 +74,7 @@ internal fun buildDraft(
 ): PhotoReviewDraft {
     val photos = results.map { result ->
         val review = reviews[result.entry.id]
-        val confirmed = review?.takeIf { it.category != null || it.tags.isNotEmpty() }?.let {
+        val confirmed = review?.takeIf(Review::metadataConfirmed)?.let {
             Metadata(it.category, it.tags)
         }
         val proposal = result.analysis?.proposal

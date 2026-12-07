@@ -34,6 +34,7 @@ class RulesTest {
         val inventory = scan(tree, publish = updates::add)
         assertEquals(inventory, updates.last())
         assertFalse(inventory.complete)
+        assertTrue(inventory.traversalFinished)
         assertEquals(listOf("missing"), inventory.gaps.map(Gap::path))
         assertEquals("folder/original", inventory.entries.single { it.id == "z" }.path)
         val index = DiskIndex(inventory.entries, mapOf("z" to Review(FileStatus.PROTECTED, "person", listOf("car"))))
@@ -42,9 +43,10 @@ class RulesTest {
         assertEquals(Totals(3, 1, 0), index.statusTotals[FileStatus.PROTECTED])
         assertTrue(index.children("folder").any { it.entry.name == "empty" })
 
-        val cancelled = scan(tree, cancelled = { true }) {}
-        assertFalse(cancelled.complete)
-        assertTrue(cancelled.entries.isEmpty())
+        var checks = 0
+        val cancelled = scan(tree, cancelled = { checks++ >= 1 }) {}
+        assertFalse(cancelled.traversalFinished)
+        assertEquals(listOf("folder"), cancelled.entries.map(Entry::id))
     }
 
     @Test
@@ -91,5 +93,19 @@ class RulesTest {
         assertEquals(mapOf("a" to "new", "b" to null, "c" to null, "d" to "new", "e" to "new"), moved.batch().assignments)
         val excluded = moved.edit(moved.groups.first().copy(include = false))
         assertEquals(mapOf("d" to "new", "e" to "new"), excluded.batch().assignments)
+    }
+
+    @Test
+    fun excludingADestinationRestoresBothSavedSeriesMembers() {
+        val saved = SavedSeries("old", "Old series", setOf("a", "b"))
+        val draft = PhotoReviewDraft(
+            emptyList(),
+            listOf(SeriesDraft("old", "Old series", saved.members), SeriesDraft("new", "New", setOf("c", "d"))),
+            mapOf(saved.id to saved),
+        )
+        val moved = draft.move(setOf("a"), "new")
+        assertEquals(mapOf("a" to "new", "b" to null, "c" to "new", "d" to "new"), moved.batch().assignments)
+        val excluded = moved.edit(moved.groups.last().copy(include = false))
+        assertEquals(ReviewBatch(), excluded.batch())
     }
 }

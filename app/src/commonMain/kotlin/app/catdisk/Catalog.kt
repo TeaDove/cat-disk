@@ -93,7 +93,7 @@ class Catalog(private val path: String) {
             INSERT INTO scan_state VALUES (?,?,?)
             ON CONFLICT(source_id) DO UPDATE SET complete=excluded.complete,gaps_json=excluded.gaps_json
             """.trimIndent(),
-            source, if (scan.complete) 1L else 0L,
+            source, if (scan.traversalFinished) 1L else 0L,
             Json.encodeToString(scan.gaps.map { listOf(it.path, it.reason) }),
         )
     }
@@ -112,9 +112,15 @@ class Catalog(private val path: String) {
             """.trimIndent(),
             source,
         ) {
+            val category = textOrNull(2)
+            val tags = Json.decodeFromString<List<String>>(getText(3))
             getText(0) to Review(
-                textOrNull(1)?.let(FileStatus::fromId), textOrNull(2), Json.decodeFromString(getText(3)), textOrNull(4),
-                !isNull(5),
+                manualStatus = textOrNull(1)?.let(FileStatus::fromId),
+                category = category?.takeIf(String::isNotEmpty),
+                tags = tags,
+                seriesId = textOrNull(4),
+                standalone = !isNull(5),
+                metadataConfirmed = category != null || tags.isNotEmpty(),
             )
         }.toMap()
     }
@@ -147,7 +153,7 @@ class Catalog(private val path: String) {
                 ON CONFLICT(source_id,entry_id) DO UPDATE SET
                     category_id=excluded.category_id,tags_json=excluded.tags_json
                 """.trimIndent(),
-                source, entry, metadata.category, Json.encodeToString(metadata.tags.distinct()),
+                source, entry, metadata.category.orEmpty(), Json.encodeToString(metadata.tags.distinct()),
             )
         }
         for ((id, title) in batch.titles) {

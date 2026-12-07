@@ -1,5 +1,6 @@
 package app.catdisk
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlin.time.TimeSource
@@ -19,7 +20,13 @@ data class Entry(
 }
 
 data class Gap(val path: String, val reason: String)
-data class Inventory(val entries: List<Entry> = emptyList(), val gaps: List<Gap> = emptyList(), val complete: Boolean = false)
+data class Inventory(
+    val entries: List<Entry> = emptyList(),
+    val gaps: List<Gap> = emptyList(),
+    val traversalFinished: Boolean = false,
+) {
+    val complete get() = traversalFinished && gaps.isEmpty()
+}
 data class Volume(val used: Long?, val free: Long?)
 data class Child(val identity: String, val name: String, val folder: Boolean, val bytes: Long?, val modifiedMs: Long?)
 data class Children(val entries: List<Child>, val gaps: List<Gap> = emptyList())
@@ -47,11 +54,12 @@ suspend fun scan(
     val entries = mutableListOf<Entry>()
     val visited = hashSetOf<String>()
     val pending = ArrayDeque<Pending>()
-    val snapshot = { complete: Boolean -> Inventory(entries.toList(), gaps.toList(), complete) }
+    val snapshot = { finished: Boolean -> Inventory(entries.toList(), gaps.toList(), finished) }
     fun enqueue(parent: Entry?) {
         val batch = try {
             tree.children(parent)
         } catch (error: Exception) {
+            if (error is CancellationException) throw error
             gaps += Gap(parent?.path.orEmpty(), error.message ?: "Folder could not be read")
             return
         }
@@ -66,7 +74,7 @@ suspend fun scan(
         enqueue(null)
         while (pending.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
-            if (cancelled()) return snapshot(false).also(publish)
+            if (cancelled()) return snapshot(false)
             val (parent, child) = pending.removeLast()
             val path = parent?.let { "${it.path}/${child.name}" } ?: child.name
             if (visited.add(child.identity)) {
@@ -79,7 +87,7 @@ suspend fun scan(
                 lastPublish = TimeSource.Monotonic.markNow()
             }
         }
-        return snapshot(gaps.isEmpty()).also(publish)
+        return snapshot(gaps.none { it.path.isEmpty() }).also(publish)
     } finally {
         if (pending.isNotEmpty()) publish(snapshot(false))
     }
@@ -102,8 +110,9 @@ data class Review(
     val tags: List<String> = emptyList(),
     val seriesId: String? = null,
     val standalone: Boolean = false,
+    val metadataConfirmed: Boolean = category != null || tags.isNotEmpty(),
 ) {
-    val status get() = manualStatus ?: if (category != null || tags.isNotEmpty() || seriesId != null) {
+    val status get() = manualStatus ?: if (metadataConfirmed || seriesId != null) {
         FileStatus.ORGANIZED
     } else {
         FileStatus.REVIEW

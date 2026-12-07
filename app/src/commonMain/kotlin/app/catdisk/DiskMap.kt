@@ -161,16 +161,17 @@ private fun MapSummary(disk: DiskController, totals: Totals, modifier: Modifier,
         Text("Used ${disk.volume.used?.let(::formatBytes) ?: "Unavailable"}")
         Text("Free ${disk.volume.free?.let(::formatBytes) ?: "Unavailable"}")
         Text(disk.platform.storageDescription, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val gaps = disk.inventory.gaps.size
-        if (gaps > 0) TextButton(onGaps) { Text("Coverage gaps ($gaps)") }
-        else Text(
+        Text(
             when {
                 disk.work?.label?.startsWith("Scanning") == true -> "Scan in progress"
                 disk.inventory.complete -> "Scan complete"
+                disk.inventory.traversalFinished -> "Scan finished with coverage gaps"
                 else -> "Scan incomplete"
             },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        val gaps = disk.inventory.gaps.size
+        if (gaps > 0) TextButton(onGaps) { Text("Coverage gaps ($gaps)") }
     }
 }
 
@@ -180,11 +181,16 @@ private fun MapActions(disk: DiskController, location: MapLocation, index: DiskI
     val enabled = disk.work == null && disk.access != null
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (disk.modelReady) {
-            Button({ disk.analyze(index.files(location.folder)) }, enabled = enabled) { Text("Analyze photos") }
+            Button({ disk.analyze(index.files(location.folder)) }, enabled = enabled && disk.inventory.traversalFinished) {
+                Text("Analyze photos")
+            }
         } else {
             Button(onDownload, enabled = disk.work == null) { Text("Download model") }
         }
         OutlinedButton({ disk.reviewPhotos(index.files(location.folder)) }, enabled = enabled) { Text("Review photos") }
+    }
+    if (disk.modelReady && disk.work == null && !disk.inventory.traversalFinished) {
+        Text("Rescan to finish the inventory before analyzing photos.", style = MaterialTheme.typography.bodySmall)
     }
 }
 

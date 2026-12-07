@@ -13,7 +13,9 @@ import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeNoException
@@ -57,8 +59,10 @@ class DesktopWorkflowTest {
             val water = draft.groups.single { it.title == "Water" }
             val car = draft.groups.single { it.title == "Car" }
             val carPhoto = draft.photos.first { it.id in car.members }
+            val isolated = draft.photos.single { it.result.entry.name == "isolated.jpg" }
             val edits = draft.move(setOf(carPhoto.id), null).edit(water.copy(title = "Lake trip"))
                 .edit(carPhoto.copy(category = "other", tagsText = "vehicle, road"))
+                .edit(isolated.copy(category = null, tagsText = ""))
             catalog.setStatus(source.id, carPhoto.id, FileStatus.PROTECTED)
             catalog.apply(source.id, edits.batch())
 
@@ -74,7 +78,12 @@ class DesktopWorkflowTest {
             val reviewedAgain = buildDraft(rerun, reopened.reviews(source.id), reopened.series(source.id), platform)
             val confirmed = reviewedAgain.photos.single { it.id == carPhoto.id }
             assertEquals("other", confirmed.category)
-            assertEquals(false, confirmed.include)
+            assertFalse(confirmed.include)
+            val explicitlyEmpty = reviewedAgain.photos.single { it.id == isolated.id }
+            assertEquals(Metadata(null, emptyList()), explicitlyEmpty.confirmed)
+            assertEquals(Metadata(null, emptyList()), explicitlyEmpty.metadata)
+            assertFalse(explicitlyEmpty.include)
+            assertEquals(FileStatus.ORGANIZED, reopened.reviews(source.id).getValue(isolated.id).status)
             assertEquals(before, hashes(media))
 
             assertFails {
@@ -83,6 +92,44 @@ class DesktopWorkflowTest {
                 ))
             }
             assertEquals(kept, reopened.reviews(source.id).getValue(carPhoto.id))
+        }
+    }
+
+    @Test
+    fun malformedExifTimeLeavesUsablePhotosStandalone() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media")).toFile()
+            jpeg(File(media, "malformed.jpg"), Color.BLUE, "2024:02:30 10:00:00")
+            jpeg(File(media, "dated.jpg"), Color.BLUE, "2024:02:29 10:04:00")
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val source = Source("fixture", media.path, "Fixture")
+            val catalog = Catalog(platform.catalogPath)
+            val tree = platform.tree(source)
+            val inventory = scan(tree) {}
+            catalog.saveSource(source)
+            catalog.saveInventory(source.id, inventory)
+
+            val results = analyzePhotos(tree, PixelModel, catalog, source, inventory.entries, { false }) {}
+            assertEquals(2, results.size)
+            val malformed = results.single { it.entry.name == "malformed.jpg" }
+            assertEquals(AnalysisState.READY, malformed.analysis?.state)
+            assertNull(malformed.entry.capturedMs)
+            assertNull(captureTime("2024:02:29 10:00:00", "+99:00"))
+            assertTrue(buildDraft(results, emptyMap(), emptyList(), platform).groups.isEmpty())
+        }
+    }
+
+    @Test
+    fun recognizesExtensionlessWebpWithMultibyteLookingLength() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media"))
+            val header = "RIFF".encodeToByteArray() + byteArrayOf(0xc2.toByte(), 0xa9.toByte(), 0, 0) +
+                "WEBPVP8 ".encodeToByteArray()
+            Files.write(media.resolve("photo"), header)
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val tree = platform.tree(Source("fixture", media.toString(), "Fixture"))
+            val inventory = scan(tree) {}
+            assertEquals(ImageCandidate.SUPPORTED, tree.imageCandidate(inventory.entries.single()))
         }
     }
 
