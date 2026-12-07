@@ -109,6 +109,14 @@ class DesktopWorkflowTest {
             catalog.saveSource(source)
             catalog.saveInventory(source.id, inventory)
 
+            val malformedEntry = inventory.entries.single { it.name == "malformed.jpg" }
+            val legacyResult = Analysis(
+                AnalysisState.READY, tree.fingerprint(malformedEntry), floatArrayOf(1f, 0f, 0f, 0f),
+                TagProposal("water", listOf("water")),
+            )
+            catalog.saveAnalysis(source.id, malformedEntry.id, "$MODEL_REVISION/labels-$LABEL_VERSION",
+                legacyResult, captureTime("2024:02:29 10:00:00", "+00:00"))
+
             val results = analyzePhotos(tree, PixelModel, catalog, source, inventory.entries, { false }) {}
             assertEquals(2, results.size)
             val malformed = results.single { it.entry.name == "malformed.jpg" }

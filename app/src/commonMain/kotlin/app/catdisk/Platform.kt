@@ -24,4 +24,4 @@ interface Embedder : AutoCloseable {
 
 const val MODEL_REVISION = "effcd73adbfc2c8c3bcb7f971447df35d297fefa"
 const val MODEL_BYTES = 387710976L
-const val CACHE_REVISION = "$MODEL_REVISION/labels-$LABEL_VERSION"
+const val CACHE_REVISION = "$MODEL_REVISION/labels-$LABEL_VERSION/exif-time-2"
