@@ -28,34 +28,63 @@ data class PhotoReviewDraft(
         group.members.map { it to group }
     }.toMap()
 
+    private val photoIds = photos.mapTo(hashSetOf(), PhotoDraft::id)
+    private val previewableIds = photos.mapNotNullTo(hashSetOf()) { photo ->
+        when (photo.result.analysis?.state) {
+            AnalysisState.UNREADABLE, AnalysisState.UNSUPPORTED -> null
+            else -> photo.id
+        }
+    }
+    val readOnlySeriesIds: Set<String> = saved.values.filterNot { previewableIds.containsAll(it.members) }
+        .mapTo(hashSetOf(), SavedSeries::id)
+    private val readOnlyMembers = saved.values.filter { it.id in readOnlySeriesIds }
+        .flatMapTo(hashSetOf(), SavedSeries::members)
+
+    fun canEditMembership(id: String) = id in photoIds && id !in readOnlyMembers
+
     fun edit(photo: PhotoDraft) = copy(photos = photos.map { if (it.id == photo.id) photo else it })
 
-    fun edit(group: SeriesDraft) = copy(groups = groups.map { if (it.id == group.id) group else it })
+    fun edit(group: SeriesDraft): PhotoReviewDraft {
+        if (group.id in readOnlySeriesIds) return this
+        return copy(groups = groups.map {
+            if (it.id == group.id) it.copy(title = group.title, include = group.include) else it
+        })
+    }
 
-    fun move(members: Set<String>, target: String?): PhotoReviewDraft = copy(
-        groups = groups.map { group ->
-            group.copy(members = if (group.id == target) group.members + members else group.members - members)
-        },
-        standalone = if (target == null) standalone + members else standalone - members,
-    )
+    fun move(members: Set<String>, target: String?): PhotoReviewDraft {
+        if (!members.all(::canEditMembership)) return this
+        if (target != null && (target in readOnlySeriesIds || groups.none { it.id == target })) return this
+        return copy(
+            groups = groups.map { group ->
+                group.copy(members = if (group.id == target) group.members + members else group.members - members)
+            },
+            standalone = if (target == null) standalone + members else standalone - members,
+        )
+    }
 
     fun newSeries(id: String, title: String, members: Set<String>): PhotoReviewDraft {
         require(members.size >= 2)
+        if (!members.all(::canEditMembership) || id in saved || groups.any { it.id == id }) return this
         return copy(groups = groups + SeriesDraft(id, title, emptySet())).move(members, id)
     }
 
     fun batch(): ReviewBatch {
         val metadata = photos.filter(PhotoDraft::include).associate { it.id to it.metadata }
-        val excludedGroups = groups.filterNot(SeriesDraft::include).mapTo(hashSetOf(), SeriesDraft::id)
-        val excludedMembers = saved.values.filter { it.id in excludedGroups }.flatMapTo(hashSetOf()) { it.members }
-        val assignments = (standalone - excludedMembers).associateWith<String, String?> { null }.toMutableMap()
+        val editableGroups = groups.filter { it.id !in readOnlySeriesIds }
+        val excludedGroups = editableGroups.filterNot(SeriesDraft::include).mapTo(hashSetOf(), SeriesDraft::id)
+        val excludedMembers = saved.values.filter { it.id in excludedGroups }.flatMapTo(hashSetOf(), SavedSeries::members)
+        val assignments = standalone.filter { canEditMembership(it) && it !in excludedMembers }
+            .associateWith<String, String?> { null }.toMutableMap()
         val titles = mutableMapOf<String, String>()
 
-        for (group in groups.filter(SeriesDraft::include)) {
+        for (group in editableGroups.filter(SeriesDraft::include)) {
             val original = saved[group.id]
             val originalMembers = original?.members.orEmpty()
-            val restored = originalMembers.filter { groupByMember[it]?.include == false }
-            val members = (group.members - excludedMembers + restored).takeIf { it.size >= 2 }.orEmpty()
+            val restored = originalMembers.filter {
+                groupByMember[it]?.let { target -> !target.include || target.id in readOnlySeriesIds } == true
+            }
+            val members = (group.members.filter(::canEditMembership) - excludedMembers + restored)
+                .toSet().takeIf { it.size >= 2 }.orEmpty()
             for (removed in originalMembers - members) {
                 if (removed !in assignments) assignments[removed] = null
             }

@@ -48,13 +48,14 @@ private fun analyzePhoto(
 
     val cached = catalog.analysis(source.id, entry.id, CACHE_REVISION)
     val decoded = try {
-        if (cached?.embedding != null && cached.fingerprint == tree.fingerprint(entry)) {
-            return PhotoResult(entry.copy(capturedMs = catalog.capturedTime(source.id, entry.id)), cached)
-        }
         tree.image(entry, 512)
     } catch (error: Exception) {
         if (error is CancellationException) throw error
         return storeResult(catalog, source, entry, Analysis(AnalysisState.UNREADABLE, detail = error.message))
+    }
+
+    if (cached?.embedding != null && cached.fingerprint == decoded.fingerprint) {
+        return storeResult(catalog, source, entry.copy(capturedMs = decoded.capturedMs), cached)
     }
 
     val result = try {

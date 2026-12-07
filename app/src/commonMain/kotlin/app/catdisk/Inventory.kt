@@ -35,7 +35,6 @@ interface TreeAccess {
     fun children(folder: Entry?): Children
     fun volume(): Volume
     fun imageCandidate(entry: Entry): ImageCandidate
-    fun fingerprint(entry: Entry): String
     fun image(entry: Entry, longestEdge: Int): DecodedPhoto
 }
 

@@ -26,7 +26,6 @@ class RulesTest {
 
             override fun volume() = Volume(null, null)
             override fun imageCandidate(entry: Entry) = ImageCandidate.NOT_IMAGE
-            override fun fingerprint(entry: Entry): String = error("No photo")
             override fun image(entry: Entry, longestEdge: Int): DecodedPhoto = error("No photo")
         }
 
@@ -85,7 +84,7 @@ class RulesTest {
     fun groupEditsPreserveExcludedOriginalAssignments() {
         val saved = SavedSeries("old", "Old series", setOf("a", "b", "c"))
         val draft = PhotoReviewDraft(
-            emptyList(),
+            listOf("a", "b", "c", "d", "e").map(::reviewPhoto),
             listOf(SeriesDraft("old", "Old series", setOf("a", "b", "c")), SeriesDraft("new", "New", setOf("d", "e"))),
             mapOf(saved.id to saved),
         )
@@ -99,7 +98,7 @@ class RulesTest {
     fun excludingADestinationRestoresBothSavedSeriesMembers() {
         val saved = SavedSeries("old", "Old series", setOf("a", "b"))
         val draft = PhotoReviewDraft(
-            emptyList(),
+            listOf("a", "b", "c", "d").map(::reviewPhoto),
             listOf(SeriesDraft("old", "Old series", saved.members), SeriesDraft("new", "New", setOf("c", "d"))),
             mapOf(saved.id to saved),
         )
@@ -108,4 +107,43 @@ class RulesTest {
         val excluded = moved.edit(moved.groups.last().copy(include = false))
         assertEquals(ReviewBatch(), excluded.batch())
     }
+
+    @Test
+    fun seriesWithUnreviewedMembersCannotBeEditedOrTargeted() {
+        val saved = SavedSeries("saved", "Saved", setOf("visible", "missing"))
+        val locked = SeriesDraft(saved.id, saved.title, saved.members)
+        val editable = SeriesDraft("proposed", "Proposed", setOf("a", "b"))
+        val draft = PhotoReviewDraft(
+            listOf("visible", "a", "b").map(::reviewPhoto),
+            listOf(locked, editable),
+            mapOf(saved.id to saved),
+        )
+
+        assertEquals(setOf(saved.id), draft.readOnlySeriesIds)
+        assertEquals(draft, draft.edit(locked.copy(title = "New name", include = false)))
+        assertEquals(draft, draft.move(locked.members, null))
+        assertEquals(draft, draft.move(setOf("visible"), null))
+        assertEquals(draft, draft.move(locked.members, editable.id))
+        assertEquals(draft, draft.move(editable.members, locked.id))
+        assertEquals(draft, draft.newSeries("split", "Split", setOf("visible", "a")))
+
+        val editedPhoto = draft.photos.first().copy(category = "water", include = true)
+        val direct = draft.edit(editedPhoto).copy(
+            groups = listOf(locked.copy(title = "Changed"), editable.copy(members = editable.members + "missing")),
+            standalone = locked.members,
+        )
+        assertEquals(
+            ReviewBatch(
+                metadata = mapOf("visible" to editedPhoto.metadata),
+                assignments = editable.members.associateWith { editable.id },
+                titles = mapOf(editable.id to editable.title),
+            ),
+            direct.batch(),
+        )
+    }
+
+    private fun reviewPhoto(id: String) = PhotoDraft(
+        PhotoResult(Entry(id, null, "$id.jpg", false, 1, null)),
+        null, "", false, null,
+    )
 }

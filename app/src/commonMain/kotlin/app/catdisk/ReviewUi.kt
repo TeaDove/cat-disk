@@ -175,14 +175,21 @@ private fun SeriesCard(
 ) {
     val members = group.members
     val selected = picked.intersect(members)
+    val readOnly = group.id in draft.readOnlySeriesIds
     Surface(shape = MaterialTheme.shapes.medium) {
         Column(Modifier.fillMaxWidth().padding(12.dp), Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(group.include, { disk.updateDraft(draft.edit(group.copy(include = it))) }, enabled = enabled)
-                Text(if (group.id in draft.saved) "Include series changes" else "Include suggested series")
+            if (readOnly) {
+                Text(group.title, style = MaterialTheme.typography.titleMedium)
+                Text("This series is read-only until all members are available. " +
+                    "Go back to the collection root and review all photos. Restore access and rescan if any are missing.")
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(group.include, { disk.updateDraft(draft.edit(group.copy(include = it))) }, enabled = enabled)
+                    Text(if (group.id in draft.saved) "Include series changes" else "Include suggested series")
+                }
+                OutlinedTextField(group.title, { disk.updateDraft(draft.edit(group.copy(title = it))) },
+                    Modifier.fillMaxWidth(), label = { Text("Series title") }, singleLine = true, enabled = enabled)
             }
-            OutlinedTextField(group.title, { disk.updateDraft(draft.edit(group.copy(title = it))) },
-                Modifier.fillMaxWidth(), label = { Text("Series title") }, singleLine = true, enabled = enabled)
             val groupStatus = when (members.size) {
                 0 -> "No photos in draft"
                 1 -> "One photo in draft"
@@ -195,7 +202,7 @@ private fun SeriesCard(
                     Column(Modifier.width(100.dp)) {
                         Thumbnail(disk.access, entry, Modifier.size(width = 100.dp, height = 68.dp))
                         Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!readOnly) Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(id in picked, { togglePick(id) }, enabled = enabled)
                             Text("Pick", style = MaterialTheme.typography.labelSmall)
                         }
@@ -204,7 +211,7 @@ private fun SeriesCard(
             }
             val missing = members.size - members.count { it in entries }
             if (missing > 0) Text("$missing photos outside this view")
-            SeriesActions(disk, draft, group, selected, enabled)
+            if (!readOnly) SeriesActions(disk, draft, group, selected, enabled)
         }
     }
 }
@@ -217,7 +224,9 @@ private fun SeriesActions(
     selected: Set<String>,
     enabled: Boolean,
 ) {
-    val targets = draft.groups.filter { it.id != group.id && it.members.isNotEmpty() }
+    val targets = draft.groups.filter {
+        it.id != group.id && it.members.isNotEmpty() && it.id !in draft.readOnlySeriesIds
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (group.members.isEmpty()) return@FlowRow
         TextButton({
@@ -269,11 +278,13 @@ private fun PhotoCard(
                 Modifier.fillMaxWidth(), label = { Text("Tags, separated by commas") }, enabled = enabled,
             )
             FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
-                Checkbox(picked, { togglePick() }, enabled = enabled)
+                val canEditMembership = enabled && draft.canEditMembership(entry.id)
+                Checkbox(picked, { togglePick() }, enabled = canEditMembership)
                 Text("Pick for a series")
-                val targets = listOf(null to "Standalone") + draft.groups.filter { it.members.isNotEmpty() }
+                val targets = listOf(null to "Standalone") + draft.groups
+                    .filter { it.members.isNotEmpty() && it.id !in draft.readOnlySeriesIds }
                     .map { it.id to it.title }
-                OptionMenu(series?.title ?: "Standalone", targets, enabled && targets.size > 1) {
+                OptionMenu(series?.title ?: "Standalone", targets, canEditMembership && targets.size > 1) {
                     disk.updateDraft(draft.move(setOf(entry.id), it))
                 }
             }

@@ -9,8 +9,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.time.Instant
+import java.util.TimeZone
 import javax.imageio.ImageIO
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFalse
@@ -111,7 +114,7 @@ class DesktopWorkflowTest {
 
             val malformedEntry = inventory.entries.single { it.name == "malformed.jpg" }
             val legacyResult = Analysis(
-                AnalysisState.READY, tree.fingerprint(malformedEntry), floatArrayOf(1f, 0f, 0f, 0f),
+                AnalysisState.READY, hashes(media).getValue(malformedEntry.path), floatArrayOf(1f, 0f, 0f, 0f),
                 TagProposal("water", listOf("water")),
             )
             catalog.saveAnalysis(source.id, malformedEntry.id, "$MODEL_REVISION/labels-$LABEL_VERSION",
@@ -124,6 +127,125 @@ class DesktopWorkflowTest {
             assertNull(malformed.entry.capturedMs)
             assertNull(captureTime("2024:02:29 10:00:00", "+99:00"))
             assertTrue(buildDraft(results, emptyMap(), emptyList(), platform).groups.isEmpty())
+        }
+    }
+
+    @Test
+    fun cachedEmbeddingsUseTheCurrentZoneForOffsetlessTimes() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media")).toFile()
+            jpeg(File(media, "local.jpg"), Color.BLUE, "2024:02:29 10:00:00")
+            jpeg(File(media, "fixed.jpg"), Color.BLUE, "2024:02:29 10:04:00", "+00:00")
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val source = Source("fixture", media.path, "Fixture")
+            val catalog = Catalog(platform.catalogPath)
+            val tree = platform.tree(source)
+            val inventory = scan(tree) {}
+            catalog.saveSource(source)
+            catalog.saveInventory(source.id, inventory)
+
+            val zone = TimeZone.getDefault()
+            try {
+                TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+                val first = analyzePhotos(tree, PixelModel, catalog, source, inventory.entries, { false }) {}
+                assertEquals(1, buildDraft(first, emptyMap(), emptyList(), platform).groups.size)
+
+                TimeZone.setDefault(TimeZone.getTimeZone("GMT+03:00"))
+                val cacheOnly = object : LocalModel by PixelModel {
+                    override fun open(): Embedder = object : Embedder by PixelModel.open() {
+                        override fun image(png: ByteArray): FloatArray = error("Expected a cached embedding")
+                    }
+                }
+                val reopened = Catalog(platform.catalogPath)
+                val rerun = analyzePhotos(tree, cacheOnly, reopened, source, inventory.entries, { false }) {}
+                assertEquals(first.map { it.entry.id }, rerun.map { it.entry.id })
+                for ((before, after) in first.zip(rerun)) {
+                    assertContentEquals(assertNotNull(before.analysis?.embedding), assertNotNull(after.analysis?.embedding))
+                }
+                val captured = mapOf(
+                    "local.jpg" to Instant.parse("2024-02-29T07:00:00Z").toEpochMilli(),
+                    "fixed.jpg" to Instant.parse("2024-02-29T10:04:00Z").toEpochMilli(),
+                )
+                assertEquals(captured, rerun.associate { it.entry.name to it.entry.capturedMs })
+                assertEquals(captured, reopened.inventory(source.id).entries.associate { it.name to it.capturedMs })
+                assertTrue(buildDraft(rerun, emptyMap(), emptyList(), platform).groups.isEmpty())
+            } finally {
+                TimeZone.setDefault(zone)
+            }
+        }
+    }
+
+    @Test
+    fun scopedAndPartialReviewsPreserveSavedSeriesUntilAllMembersAreAvailable() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media")).toFile()
+            val nested = File(media, "nested").apply { mkdir() }
+            jpeg(File(media, "outside.jpg"), Color.BLUE, "2024:02:29 10:00:00")
+            jpeg(File(nested, "inside.jpg"), Color.BLUE, "2024:02:29 10:04:00")
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val source = Source("fixture", media.path, "Fixture")
+            val catalog = Catalog(platform.catalogPath)
+            val tree = platform.tree(source)
+            val inventory = scan(tree) {}
+            val files = inventory.entries.filterNot(Entry::folder)
+            val members = files.mapTo(hashSetOf(), Entry::id)
+            val group = SavedSeries("series", "Saved series", members)
+            catalog.saveSource(source)
+            catalog.saveInventory(source.id, inventory)
+            catalog.apply(source.id, ReviewBatch(
+                assignments = members.associateWith { group.id }, titles = mapOf(group.id to group.title),
+            ))
+
+            fun review(entries: List<Entry>) = buildDraft(
+                manualPhotos(tree, entries), catalog.reviews(source.id), catalog.series(source.id), platform,
+            )
+
+            val folder = inventory.entries.single(Entry::folder)
+            val scoped = review(DiskIndex(inventory.entries, emptyMap()).files(folder.id))
+            assertEquals(setOf(group.id), scoped.readOnlySeriesIds)
+            assertEquals(ReviewBatch(), scoped.move(members, null).batch())
+
+            catalog.saveInventory(source.id, Inventory(listOf(folder, scoped.photos.single().result.entry)))
+            val partialFiles = catalog.inventory(source.id).entries.filterNot(Entry::folder)
+            val partial = review(partialFiles)
+            assertEquals(setOf(group.id), partial.readOnlySeriesIds)
+            val renamed = partial.edit(partial.groups.single().copy(title = "Changed"))
+            catalog.apply(source.id, renamed.batch())
+            assertEquals(group, catalog.series(source.id).single())
+
+            catalog.saveInventory(source.id, inventory)
+            val full = review(catalog.inventory(source.id).entries.filterNot(Entry::folder))
+            assertTrue(full.readOnlySeriesIds.isEmpty())
+            catalog.apply(source.id, full.edit(full.groups.single().copy(title = "Changed")).batch())
+            assertEquals(group.copy(title = "Changed"), catalog.series(source.id).single())
+        }
+    }
+
+    @Test
+    fun reportsJpeg2000AndNetpbmAsUnsupportedImages() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media")).toFile()
+            val boxed = byteArrayOf(0, 0, 0, 12, 0x6a, 0x50, 0x20, 0x20, 13, 10, 0x87.toByte(), 10)
+            File(media, "boxed").writeBytes(boxed)
+            File(media, "codestream.jpg").writeBytes(byteArrayOf(0xff.toByte(), 0x4f, 0xff.toByte(), 0x51))
+            File(media, "gray").writeText("P5\n# comment\n2 2\n255\n")
+            File(media, "bitmap").writeText("P1\n2 2\n0 1\n1 0\n")
+            File(media, "anymap").writeText("P7\r\nWIDTH 2\r\n")
+            File(media, "floatmap").writeText("Pf\n2 2\n-1.0\n")
+            for (extension in listOf("JP2", "j2k", "j2c", "jpc", "jpf", "jpx", "jpm", "pbm", "pgm", "ppm", "pnm", "pam", "pfm")) {
+                File(media, "extension.$extension").writeBytes(byteArrayOf())
+            }
+            File(media, "plain.txt").writeText("P1 planning notes")
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val tree = platform.tree(Source("fixture", media.path, "Fixture"))
+            val inventory = scan(tree) {}
+            for (entry in inventory.entries) {
+                val expected = if (entry.name == "plain.txt") ImageCandidate.NOT_IMAGE else ImageCandidate.UNSUPPORTED
+                assertEquals(expected, tree.imageCandidate(entry), entry.name)
+            }
+            val review = manualPhotos(tree, inventory.entries)
+            assertEquals(inventory.entries.size - 1, review.size)
+            assertTrue(review.all { it.analysis?.state == AnalysisState.UNSUPPORTED })
         }
     }
 
@@ -214,7 +336,7 @@ private fun hashes(root: File): Map<String, String> = root.walkTopDown().filter(
     it.relativeTo(root).path to MessageDigest.getInstance("SHA-256").digest(it.readBytes()).hex()
 }
 
-private fun jpeg(file: File, color: Color, date: String) {
+private fun jpeg(file: File, color: Color, date: String, offset: String? = null) {
     val image = BufferedImage(24, 16, BufferedImage.TYPE_INT_RGB)
     val pencil = image.createGraphics()
     try {
@@ -224,7 +346,11 @@ private fun jpeg(file: File, color: Color, date: String) {
         pencil.dispose()
     }
     val raw = ByteArrayOutputStream().also { ImageIO.write(image, "JPEG", it) }.toByteArray()
-    val tiff = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN).apply {
+    val fieldCount = if (offset == null) 1 else 2
+    val datePosition = 26 + 2 + fieldCount * 12 + 4
+    val offsetPosition = datePosition + 20
+    val offsetLength = if (offset == null) 0 else offset.length + 1
+    val tiff = ByteBuffer.allocate(offsetPosition + offsetLength).order(ByteOrder.LITTLE_ENDIAN).apply {
         put(byteArrayOf(0x49, 0x49, 0x2a, 0x00))
         putInt(8)
         putShort(1)
@@ -233,14 +359,24 @@ private fun jpeg(file: File, color: Color, date: String) {
         putInt(1)
         putInt(26)
         putInt(0)
-        putShort(1)
+        putShort(fieldCount.toShort())
         putShort(0x9003.toShort())
         putShort(2)
         putInt(20)
-        putInt(44)
+        putInt(datePosition)
+        if (offset != null) {
+            putShort(0x9011.toShort())
+            putShort(2)
+            putInt(offsetLength)
+            putInt(offsetPosition)
+        }
         putInt(0)
         put(date.toByteArray())
         put(0)
+        if (offset != null) {
+            put(offset.toByteArray())
+            put(0)
+        }
     }.array()
     val exif = "Exif\u0000\u0000".toByteArray() + tiff
     val length = exif.size + 2

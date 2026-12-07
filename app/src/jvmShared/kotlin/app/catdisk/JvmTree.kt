@@ -29,19 +29,6 @@ abstract class JvmTree(private val scratch: File) : TreeAccess {
         }
     }
 
-    override fun fingerprint(entry: Entry): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        open(entry).use { input ->
-            DigestInputStream(input, digest).use { hashed ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    if (hashed.read(buffer) == -1) break
-                }
-            }
-        }
-        return digest.digest().hex()
-    }
-
     override fun image(entry: Entry, longestEdge: Int): DecodedPhoto {
         check(scratch.isDirectory || scratch.mkdirs()) { "Photo cache folder is unavailable" }
         val copy = File.createTempFile("photo-", ".image", scratch)
@@ -63,8 +50,10 @@ abstract class JvmTree(private val scratch: File) : TreeAccess {
 private val supportedExtensions = setOf("jpeg", "jpg", "jpe", "jfif", "png", "webp")
 private val unsupportedExtensions = setOf(
     "apng", "avif", "bmp", "cr2", "cr3", "dng", "gif", "heic", "heif", "ico",
-    "jxl", "nef", "orf", "raf", "raw", "svg", "tif", "tiff",
+    "j2c", "j2k", "jp2", "jpc", "jpf", "jph", "jpm", "jpx", "jxl", "nef", "orf",
+    "pam", "pbm", "pfm", "pgm", "pnm", "ppm", "raf", "raw", "svg", "tif", "tiff",
 )
+private val netpbmHeader = Regex("""^(?:P[1-6]\s+[0-9#]|P7[ \t]*\r?\n|P[Ff]\s+[0-9])""")
 
 private fun supportedSignature(header: ByteArray): Boolean {
     val fields = header.toString(Charsets.ISO_8859_1)
@@ -77,6 +66,8 @@ private fun unsupportedSignature(header: ByteArray): Boolean {
     val fields = header.toString(Charsets.ISO_8859_1)
     return fields.startsWith("GIF8") || fields.startsWith("BM") ||
         fields.startsWith("II*\u0000") || fields.startsWith("MM\u0000*") ||
+        fields.startsWith("\u0000\u0000\u0000\u000CjP  \r\n\u0087\n") ||
+        fields.startsWith("\u00ffO\u00ffQ") || netpbmHeader.containsMatchIn(fields) ||
         header.size >= 16 && fields.drop(4).startsWith("ftyp") &&
         fields.substring(8).take(4) in setOf("avif", "heic", "heix", "hevc", "mif1")
 }

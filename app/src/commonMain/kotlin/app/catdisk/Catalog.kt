@@ -98,12 +98,6 @@ class Catalog(private val path: String) {
         )
     }
 
-    fun capturedTime(source: String, entry: String): Long? = db {
-        it.rows("SELECT captured_ms FROM entries WHERE source_id=? AND id=?", source, entry) {
-            longOrNull(0)
-        }.singleOrNull()
-    }
-
     fun reviews(source: String): Map<String, Review> = db {
         it.rows(
             """
