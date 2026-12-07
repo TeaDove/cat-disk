@@ -14,16 +14,7 @@ concurrency:
 
 jobs:
   package:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-2025
-            arch: X64
-            task: packageMsi
-            extension: msi
-            artifact: cat-disk-windows-x64
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025
     timeout-minutes: 30
     env:
       CAT_DISK_TEST_FIXTURE_DIR: ${{ github.workspace }}/.github/native-fixtures
@@ -40,7 +31,7 @@ jobs:
       - name: Verify build tools
         shell: bash
         env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
+          EXPECTED_ARCH: X64
         run: |
           test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
           java --version
@@ -78,7 +69,7 @@ jobs:
       - name: Test and build installer
         shell: bash
         env:
-          PACKAGE_TASK: ${{ matrix.task }}
+          PACKAGE_TASK: packageMsi
         run: |
           gradle_command=(./gradlew)
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -102,8 +93,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.artifact }}
-          path: app/build/compose/binaries/main/**/*.${{ matrix.extension }}
+          name: cat-disk-windows-x64
+          path: app/build/compose/binaries/main/**/*.msi
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
@@ -112,7 +103,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.artifact }}-logs
+          name: cat-disk-windows-x64-logs
           path: |
             ${{ env.CAT_DISK_CI_OUTPUT }}
             app/build/test-results/desktopTest/TEST-*.xml
