@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: cat-disk-native
+  group: cat-disk-native-macos-26
   cancel-in-progress: true
 
 jobs:
@@ -18,16 +18,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             arch: ARM64
             task: packageDmg
             extension: dmg
             artifact: cat-disk-macos-arm64
-          - os: windows-2025
-            arch: X64
-            task: packageMsi
-            extension: msi
-            artifact: cat-disk-windows-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
