@@ -135,9 +135,8 @@ internal class DiskController(
         draft = null
     }
 
-    fun applyDraft() = run(Work("Applying selected changes")) {
+    fun applyDraft(batch: ReviewBatch) = run(Work("Applying selected changes")) {
         val current = requireNotNull(source)
-        val batch = requireNotNull(draft).batch()
         reviews = background {
             catalog.apply(current.id, batch)
             catalog.reviews(current.id)

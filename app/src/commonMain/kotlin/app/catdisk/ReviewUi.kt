@@ -87,24 +87,24 @@ internal fun FileReviewDialog(disk: DiskController, entry: Entry, close: () -> U
 @Composable
 internal fun AnalysisReviewScreen(disk: DiskController, draft: PhotoReviewDraft) {
     var picked by remember { mutableStateOf(emptySet<String>()) }
-    var confirm by remember { mutableStateOf(false) }
+    var confirmation by remember { mutableStateOf<ReviewPreview?>(null) }
     val enabled = disk.work == null
-    val batch = remember(draft) { draft.batch() }
+    val preview = remember(draft) { draft.preview() }
     val entries = remember(draft.photos) { draft.photos.associate { it.id to it.result.entry } }
-    val selectedCount = batch.metadata.size
-    val groupChanges = batch.titles.size
-    val membershipChanges = batch.assignments.size
-    val hasChanges = selectedCount + groupChanges + membershipChanges > 0
+    val batch = preview.batch
+    val hasChanges = batch.metadata.isNotEmpty() || batch.titles.isNotEmpty() || batch.assignments.isNotEmpty()
+    val heldNotice = membershipNotice(preview)
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             TextButton(disk::closeDraft, enabled = enabled) { Text("Back to map") }
             Text("Photo review", style = MaterialTheme.typography.titleLarge)
-            Button({ confirm = true }, enabled = enabled && hasChanges) { Text("Apply selected") }
+            Button({ confirmation = preview }, enabled = enabled && hasChanges) { Text("Apply selected") }
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 ReviewCounts(draft)
+                heldNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 if (picked.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({
                         disk.updateDraft(draft.newSeries(disk.platform.newId(), "Photo series", picked))
@@ -136,21 +136,33 @@ internal fun AnalysisReviewScreen(disk: DiskController, draft: PhotoReviewDraft)
         }
     }
 
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        title = { Text("Apply changes to the catalog?") },
-        text = {
-            Text("$selectedCount photo metadata changes · $groupChanges series titles · $membershipChanges memberships")
-        },
-        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
-        confirmButton = {
-            Button({
-                confirm = false
-                disk.applyDraft()
-            }, enabled = enabled) { Text("Apply changes") }
-        },
-    )
+    confirmation?.let { approved ->
+        val changes = approved.batch
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            title = { Text("Apply changes to the catalog?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${changes.metadata.size} photo metadata changes · ${changes.titles.size} series titles · ${changes.assignments.size} memberships")
+                    membershipNotice(approved)?.let { Text(it) }
+                }
+            },
+            dismissButton = { TextButton({ confirmation = null }) { Text("Cancel") } },
+            confirmButton = {
+                Button({
+                    confirmation = null
+                    disk.applyDraft(changes)
+                }, enabled = enabled) { Text("Apply changes") }
+            },
+        )
+    }
 }
+
+private fun membershipNotice(preview: ReviewPreview): String? =
+    preview.heldMembershipChanges.takeIf { it > 0 }?.let { count ->
+        "$count membership selections will be skipped. These selections involve excluded series " +
+            "or would leave fewer than two photos in a series."
+    }
 
 @Composable
 private fun ReviewCounts(draft: PhotoReviewDraft) {

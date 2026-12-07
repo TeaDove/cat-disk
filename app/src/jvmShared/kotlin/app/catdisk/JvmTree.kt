@@ -2,6 +2,8 @@ package app.catdisk
 
 import java.io.File
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.DigestInputStream
 import java.security.MessageDigest
 
@@ -12,7 +14,7 @@ abstract class JvmTree(private val scratch: File) : TreeAccess {
     override fun imageCandidate(entry: Entry): ImageCandidate {
         val extension = entry.name.substringAfterLast('.', "").lowercase()
         val header = open(entry).use { input ->
-            val bytes = ByteArray(16)
+            val bytes = ByteArray(18)
             var length = 0
             while (length < bytes.size) {
                 val count = input.read(bytes, length, bytes.size - length)
@@ -64,12 +66,24 @@ private fun supportedSignature(header: ByteArray): Boolean {
 
 private fun unsupportedSignature(header: ByteArray): Boolean {
     val fields = header.toString(Charsets.ISO_8859_1)
-    return fields.startsWith("GIF8") || fields.startsWith("BM") || fields.startsWith("8BPS") ||
+    return fields.startsWith("GIF8") || fields.startsWith("BM") && bitmapHeader(header) || fields.startsWith("8BPS") ||
         fields.startsWith("II*\u0000") || fields.startsWith("MM\u0000*") ||
         fields.startsWith("\u0000\u0000\u0000\u000CjP  \r\n\u0087\n") ||
         fields.startsWith("\u00ffO\u00ffQ") || netpbmHeader.containsMatchIn(fields) ||
         header.size >= 16 && fields.drop(4).startsWith("ftyp") &&
         fields.substring(8).take(4) in setOf("avif", "heic", "heix", "hevc", "mif1")
+}
+
+private val bitmapHeaderSizes = setOf(12, 16, 40, 52, 56, 64, 108, 124)
+
+private fun bitmapHeader(header: ByteArray): Boolean {
+    if (header.size < 18) return false
+    val bytes = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+    val fileSize = bytes.getInt(2).toUInt().toLong()
+    val pixelOffset = bytes.getInt(10).toUInt().toLong()
+    val dibSize = bytes.getInt(14)
+    return bytes.getInt(6) == 0 && dibSize in bitmapHeaderSizes &&
+        pixelOffset >= 14 + dibSize && pixelOffset < fileSize
 }
 
 internal fun ByteArray.hex(): String = joinToString("") { "%02x".format(it.toInt() and 255) }

@@ -136,6 +136,51 @@ class RulesTest {
     }
 
     @Test
+    fun excludingASourceRestoresMovesIntoAnInvalidNewSeries() {
+        val saved = listOf(
+            SavedSeries("a", "A", setOf("a1", "a2", "a3")),
+            SavedSeries("b", "B", setOf("b1", "b2", "b3")),
+        )
+        val draft = seriesReview(saved).newSeries("c", "C", setOf("a1", "b1"))
+        val editedPhoto = draft.photos.single { it.id == "a1" }.copy(category = "water", include = true)
+        val edited = draft.edit(editedPhoto).edit(draft.groups.single { it.id == "b" }.copy(include = false))
+
+        assertEquals(ReviewBatch(metadata = mapOf("a1" to editedPhoto.metadata)), edited.batch())
+        assertEquals(2, edited.preview().heldMembershipChanges)
+    }
+
+    @Test
+    fun rollsBackChainedInvalidMovesAndKeepsIndependentSelections() {
+        val saved = listOf(
+            SavedSeries("a", "A", setOf("a1", "a2", "a3")),
+            SavedSeries("b", "B", setOf("b1", "b2", "b3")),
+            SavedSeries("d", "D", setOf("d1", "d2")),
+        )
+        val draft = seriesReview(saved, listOf("g", "u", "v", "w"))
+            .newSeries("c", "C", setOf("a1", "b1"))
+            .newSeries("x", "X", setOf("a2", "d1"))
+            .newSeries("y", "Y", setOf("d2", "g"))
+            .newSeries("kept", "Kept", setOf("u", "v"))
+            .move(setOf("a3", "w"), null)
+        val edited = draft.edit(draft.groups.single { it.id == "b" }.copy(include = false))
+            .edit(draft.groups.single { it.id == "a" }.copy(title = "Renamed"))
+        val expected = ReviewBatch(
+            assignments = mapOf("u" to "kept", "v" to "kept", "w" to null),
+            titles = mapOf("a" to "Renamed", "kept" to "Kept"),
+        )
+
+        assertEquals(expected, edited.batch())
+        assertEquals(7, edited.preview().heldMembershipChanges)
+        assertEquals(expected, edited.copy(groups = edited.groups.reversed()).batch())
+    }
+
+    private fun seriesReview(saved: List<SavedSeries>, ungrouped: List<String> = emptyList()) = PhotoReviewDraft(
+        (saved.flatMap(SavedSeries::members) + ungrouped).map(::reviewPhoto),
+        saved.map { SeriesDraft(it.id, it.title, it.members) },
+        saved.associateBy(SavedSeries::id),
+    )
+
+    @Test
     fun seriesWithUnreviewedMembersCannotBeEditedOrTargeted() {
         val saved = SavedSeries("saved", "Saved", setOf("visible", "missing"))
         val locked = SeriesDraft(saved.id, saved.title, saved.members)

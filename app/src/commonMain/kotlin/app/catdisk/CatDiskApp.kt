@@ -27,6 +27,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,17 +41,23 @@ private val colors = lightColorScheme(
     onSurface = Color(0xFF192723), onSurfaceVariant = Color(0xFF4C5F58), outline = Color(0xFF697E74),
 )
 
+private val folderSelectionSaver = listSaver<FolderSelection?, String>(
+    save = { result -> result?.let { listOf(it.locator, it.name) }.orEmpty() },
+    restore = { (locator, name) -> FolderSelection(locator, name) },
+)
+
 @Composable
-fun CatDiskApp(platform: PlatformServices, pickFolder: ((FolderSelection) -> Unit) -> Unit) {
+fun CatDiskApp(
+    platform: PlatformServices,
+    folderPicker: @Composable ((FolderSelection) -> Unit) -> (() -> Unit),
+) {
     val scope = rememberCoroutineScope()
     val disk = remember(platform, scope) { DiskController(platform, scope) }
-    var folder by remember { mutableStateOf<FolderSelection?>(null) }
+    var folder by rememberSaveable(stateSaver = folderSelectionSaver) { mutableStateOf<FolderSelection?>(null) }
     var confirmDownload by remember { mutableStateOf(false) }
-    val choose = {
-        pickFolder { selection ->
-            if (selection.locator.isEmpty()) disk.showMessage(selection.name)
-            else folder = selection
-        }
+    val choose = folderPicker { selection ->
+        if (selection.locator.isEmpty()) disk.showMessage(selection.name)
+        else folder = selection
     }
 
     MaterialTheme(colorScheme = colors) {
@@ -67,7 +75,7 @@ fun CatDiskApp(platform: PlatformServices, pickFolder: ((FolderSelection) -> Uni
             }
         }
         folder?.let { selection ->
-            CollectionName(selection.name, { folder = null }) { name ->
+            CollectionName(selection.name, disk.work == null, { folder = null }) { name ->
                 folder = null
                 disk.bind(selection, name)
             }
@@ -152,13 +160,13 @@ private fun EmptyMap(enabled: Boolean, choose: () -> Unit, storageDescription: S
 }
 
 @Composable
-private fun CollectionName(suggested: String, onClose: () -> Unit, bind: (String) -> Unit) {
-    var name by remember(suggested) { mutableStateOf(suggested) }
+private fun CollectionName(suggested: String, enabled: Boolean, onClose: () -> Unit, bind: (String) -> Unit) {
+    var name by rememberSaveable(suggested) { mutableStateOf(suggested) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Name this collection") },
         text = { OutlinedTextField(name, { name = it }, label = { Text("Collection name") }, singleLine = true) },
         dismissButton = { TextButton(onClose) { Text("Cancel") } },
-        confirmButton = { Button({ bind(name) }, enabled = name.isNotBlank()) { Text("Open folder") } },
+        confirmButton = { Button({ bind(name) }, enabled = enabled && name.isNotBlank()) { Text("Open folder") } },
     )
 }

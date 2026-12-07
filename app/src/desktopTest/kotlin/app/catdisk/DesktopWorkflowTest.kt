@@ -267,6 +267,24 @@ class DesktopWorkflowTest {
     }
 
     @Test
+    fun reportsRealAndNamedBitmapsWithoutConfusingTextWithImages() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media")).toFile()
+            val image = BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB)
+            check(ImageIO.write(image, "BMP", File(media, "extensionless")))
+            File(media, "damaged.BMP").writeText("damaged image")
+            File(media, "plain.txt").writeText("BMW notes from a meeting")
+            File(media, "prefix").writeText("BM")
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val tree = platform.tree(Source("fixture", media.path, "Fixture"))
+            val results = manualPhotos(tree, scan(tree) {}.entries)
+
+            assertEquals(setOf("extensionless", "damaged.BMP"), results.map { it.entry.name }.toSet())
+            assertTrue(results.all { it.analysis?.state == AnalysisState.UNSUPPORTED })
+        }
+    }
+
+    @Test
     fun reportsPhotoshopFilesByExtensionAndSignature() = runBlocking {
         withTemporaryDirectory { root ->
             val media = Files.createDirectory(root.resolve("media")).toFile()
