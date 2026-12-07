@@ -4,6 +4,7 @@ import java.awt.Color
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -15,6 +16,7 @@ import kotlin.test.assertFails
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import org.junit.Assume.assumeNoException
 import org.junit.Assume.assumeTrue
 
 class DesktopWorkflowTest {
@@ -42,7 +44,7 @@ class DesktopWorkflowTest {
             val inventory = scan(tree) {}
             catalog.saveInventory(source.id, inventory)
             val map = DiskIndex(inventory.entries, emptyMap())
-            assertEquals(8, map.totals(null).files)
+            assertEquals(8, map.totals(null).files, inventory.gaps.toString())
             assertEquals(media.walkTopDown().filter(File::isFile).sumOf(File::length), map.totals(null).bytes)
 
             val results = analyzePhotos(tree, PixelModel, catalog, source, map.files(null), { false }) {}
@@ -81,6 +83,35 @@ class DesktopWorkflowTest {
                 ))
             }
             assertEquals(kept, reopened.reviews(source.id).getValue(carPhoto.id))
+        }
+    }
+
+    @Test
+    fun scanResolvesSelectedFolderAncestorsAndSkipsLinks() = runBlocking {
+        withTemporaryDirectory { root ->
+            val parent = Files.createDirectory(root.resolve("parent"))
+            val media = Files.createDirectory(parent.resolve("media"))
+            Files.writeString(media.resolve("photo.txt"), "fixture")
+            val outside = Files.createDirectory(root.resolve("outside"))
+            Files.writeString(outside.resolve("outside.txt"), "outside the source")
+            val alias = root.resolve("alias")
+            try {
+                Files.createSymbolicLink(alias, parent)
+                Files.createSymbolicLink(media.resolve("link"), outside)
+            } catch (error: IOException) {
+                if (!System.getProperty("os.name").startsWith("Windows")) throw error
+                assumeNoException(error)
+            }
+
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val source = Source("fixture", alias.resolve("media").toString(), "Fixture")
+            val inventory = scan(platform.tree(source)) {}
+            assertEquals(listOf("photo.txt"), inventory.entries.map(Entry::path), inventory.gaps.toString())
+            assertEquals(listOf("link"), inventory.gaps.map(Gap::path))
+
+            val linkedSource = scan(platform.tree(source.copy(locator = alias.toString()))) {}
+            assertEquals(emptyList(), linkedSource.entries)
+            assertEquals(listOf(""), linkedSource.gaps.map(Gap::path))
         }
     }
 

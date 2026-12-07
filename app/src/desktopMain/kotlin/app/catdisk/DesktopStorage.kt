@@ -26,7 +26,10 @@ internal fun desktopDataDirectory(): File {
 }
 
 internal class DesktopTree(selected: Path, scratch: File) : JvmTree(scratch) {
-    private val root = selected.toAbsolutePath().normalize()
+    private val root = selected.toAbsolutePath().normalize().let { path ->
+        val parent = path.parent?.toRealPath()
+        (parent?.resolve(path.fileName) ?: path).toRealPath(NOFOLLOW_LINKS)
+    }
 
     override fun children(folder: Entry?): Children {
         val path = folder?.let(::pathFor) ?: root
