@@ -1,0 +1,95 @@
+package app.catdisk
+
+import kotlinx.coroutines.runBlocking
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class RulesTest {
+    @Test
+    fun scanDeduplicatesAndReportsUnknownSizesAndMissingFolders() = runBlocking {
+        val tree = object : TreeAccess {
+            override fun children(folder: Entry?) = when (folder?.id) {
+                null -> Children(listOf(
+                    Child("z", "z duplicate", false, 3, null),
+                    Child("folder", "folder", true, null, null),
+                    Child("missing", "missing", true, null, null),
+                ))
+                "folder" -> Children(listOf(
+                    Child("z", "original", false, 3, null),
+                    Child("u", "unknown", false, null, null),
+                    Child("0", "empty", false, 0, null),
+                ))
+                else -> error("Folder access denied")
+            }
+
+            override fun volume() = Volume(null, null)
+            override fun imageCandidate(entry: Entry) = ImageCandidate.NOT_IMAGE
+            override fun fingerprint(entry: Entry): String = error("No photo")
+            override fun image(entry: Entry, longestEdge: Int): DecodedPhoto = error("No photo")
+        }
+
+        val updates = mutableListOf<Inventory>()
+        val inventory = scan(tree, publish = updates::add)
+        assertEquals(inventory, updates.last())
+        assertFalse(inventory.complete)
+        assertEquals(listOf("missing"), inventory.gaps.map(Gap::path))
+        assertEquals("folder/original", inventory.entries.single { it.id == "z" }.path)
+        val index = DiskIndex(inventory.entries, mapOf("z" to Review(FileStatus.PROTECTED, "person", listOf("car"))))
+        assertEquals(Totals(3, 3, 1), index.totals(null))
+        assertEquals(index.totals(null), index.statusTotals.values.reduce(Totals::plus))
+        assertEquals(Totals(3, 1, 0), index.statusTotals[FileStatus.PROTECTED])
+        assertTrue(index.children("folder").any { it.entry.name == "empty" })
+
+        val cancelled = scan(tree, cancelled = { true }) {}
+        assertFalse(cancelled.complete)
+        assertTrue(cancelled.entries.isEmpty())
+    }
+
+    @Test
+    fun tagFloorAndTiesAreDeterministic() {
+        val top = normalize(floatArrayOf(.6f, .8f))
+        val below = normalize(floatArrayOf(.18f, .984f))
+        val image = floatArrayOf(1f, 0f)
+        val result = proposeTags(image, mapOf("water" to top, "car" to top, "building" to below))
+        assertEquals(TagProposal("car", listOf("car", "water")), result)
+        assertEquals(TagProposal("other", emptyList(), true), proposeTags(image, mapOf("car" to below)))
+    }
+
+    @Test
+    fun groupsRespectElapsedTimeSimilarityAndMetadataExclusions() {
+        val a = floatArrayOf(1f, 0f)
+        val b = floatArrayOf(0f, 1f)
+        val minute = 60_000L
+        fun photo(id: String, time: Long?, vector: FloatArray = a, tag: String = "car") =
+            SeriesPhoto(id, time?.times(minute), vector, tag, listOf(tag))
+
+        val actual = proposeSeries(listOf(
+            photo("missing", null), photo("a", 0), photo("b", 10), photo("c", 20),
+            photo("d", 30), photo("e", 31), photo("f", 32, b, "water"),
+            photo("g", 42, b, "water"), photo("h", 44, b, "screenshot"), photo("i", 53, b, "water"),
+        )) { "time $it" }
+
+        assertEquals(listOf(
+            GroupProposal(listOf("a", "b", "c", "d"), "Car"),
+            GroupProposal(listOf("f", "g"), "Water"),
+        ), actual)
+        val noMajority = proposeSeries(listOf(photo("car", 0), photo("sun", 2, tag = "sunset"))) { "2026-01-02 12:00" }
+        assertEquals("Photo series - 2026-01-02 12:00", noMajority.single().title)
+    }
+
+    @Test
+    fun groupEditsPreserveExcludedOriginalAssignments() {
+        val saved = SavedSeries("old", "Old series", setOf("a", "b", "c"))
+        val draft = PhotoReviewDraft(
+            emptyList(),
+            listOf(SeriesDraft("old", "Old series", setOf("a", "b", "c")), SeriesDraft("new", "New", setOf("d", "e"))),
+            mapOf(saved.id to saved),
+        )
+        val moved = draft.move(setOf("a"), "new").move(setOf("b"), null)
+        assertEquals(mapOf("a" to "new", "b" to null, "c" to null, "d" to "new", "e" to "new"), moved.batch().assignments)
+        val excluded = moved.edit(moved.groups.first().copy(include = false))
+        assertEquals(mapOf("d" to "new", "e" to "new"), excluded.batch().assignments)
+    }
+}

@@ -1,0 +1,274 @@
+package app.catdisk
+
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteStatement
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
+import kotlinx.serialization.json.Json
+
+data class SavedSeries(val id: String, val title: String, val members: Set<String>)
+data class Metadata(val category: String?, val tags: List<String>)
+data class ReviewBatch(
+    val metadata: Map<String, Metadata> = emptyMap(),
+    val assignments: Map<String, String?> = emptyMap(),
+    val titles: Map<String, String> = emptyMap(),
+)
+
+enum class AnalysisState(val label: String) {
+    READY("Ready"),
+    UNCERTAIN("Uncertain prediction"),
+    UNSUPPORTED("Unsupported image format"),
+    UNREADABLE("Image could not be read"),
+    FAILED("Local inference failed"),
+}
+
+data class Analysis(
+    val state: AnalysisState,
+    val fingerprint: String? = null,
+    val embedding: FloatArray? = null,
+    val proposal: TagProposal? = null,
+    val detail: String? = null,
+)
+
+class Catalog(private val path: String) {
+    private val driver = BundledSQLiteDriver()
+
+    init {
+        db { connection ->
+            connection.execSQL("PRAGMA journal_mode=WAL")
+            schema.forEach(connection::execSQL)
+        }
+    }
+
+    fun saveSource(source: Source) = db {
+        it.execute(
+            "INSERT INTO sources VALUES (?,?,?) ON CONFLICT(locator) DO UPDATE SET display_name=excluded.display_name",
+            source.id, source.locator, source.name,
+        )
+    }
+
+    fun sources(): List<Source> = db {
+        it.rows("SELECT id,locator,display_name FROM sources ORDER BY display_name,id") {
+            Source(getText(0), getText(1), getText(2))
+        }
+    }
+
+    fun inventory(source: String): Inventory = db { connection ->
+        val entries = connection.rows(
+            """
+            SELECT id,parent_id,relative_path,kind,bytes,modified_ms,captured_ms
+            FROM entries WHERE source_id=? AND present=1 ORDER BY relative_path,id
+            """.trimIndent(),
+            source,
+        ) {
+            Entry(getText(0), textOrNull(1), getText(2), getText(3) == "folder",
+                longOrNull(4), longOrNull(5), longOrNull(6))
+        }
+        val state = connection.rows("SELECT complete,gaps_json FROM scan_state WHERE source_id=?", source) {
+            val gaps = Json.decodeFromString<List<List<String>>>(getText(1)).map { Gap(it[0], it[1]) }
+            (getLong(0) == 1L) to gaps
+        }.singleOrNull()
+        Inventory(entries, state?.second.orEmpty(), state?.first ?: false)
+    }
+
+    fun saveInventory(source: String, scan: Inventory) = transaction { connection ->
+        connection.execute("UPDATE entries SET present=0 WHERE source_id=?", source)
+        connection.prepare(
+            """
+            INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,1)
+            ON CONFLICT(source_id,id) DO UPDATE SET
+                parent_id=excluded.parent_id, relative_path=excluded.relative_path, kind=excluded.kind,
+                bytes=excluded.bytes, modified_ms=excluded.modified_ms, present=1
+            """.trimIndent(),
+        ).use { statement ->
+            for (entry in scan.entries) {
+                statement.bind(source, entry.id, entry.parentId, entry.path,
+                    if (entry.folder) "folder" else "file", entry.bytes, entry.modifiedMs, entry.capturedMs)
+                statement.step()
+                statement.reset()
+            }
+        }
+        connection.execute(
+            """
+            INSERT INTO scan_state VALUES (?,?,?)
+            ON CONFLICT(source_id) DO UPDATE SET complete=excluded.complete,gaps_json=excluded.gaps_json
+            """.trimIndent(),
+            source, if (scan.complete) 1L else 0L,
+            Json.encodeToString(scan.gaps.map { listOf(it.path, it.reason) }),
+        )
+    }
+
+    fun capturedTime(source: String, entry: String): Long? = db {
+        it.rows("SELECT captured_ms FROM entries WHERE source_id=? AND id=?", source, entry) {
+            longOrNull(0)
+        }.singleOrNull()
+    }
+
+    fun reviews(source: String): Map<String, Review> = db {
+        it.rows(
+            """
+            SELECT review.entry_id,manual_status,category_id,tags_json,series_id,standalone.entry_id
+            FROM review LEFT JOIN series_standalone AS standalone USING(source_id,entry_id) WHERE review.source_id=?
+            """.trimIndent(),
+            source,
+        ) {
+            getText(0) to Review(
+                textOrNull(1)?.let(FileStatus::fromId), textOrNull(2), Json.decodeFromString(getText(3)), textOrNull(4),
+                !isNull(5),
+            )
+        }.toMap()
+    }
+
+    fun series(source: String): List<SavedSeries> = db { connection ->
+        val members = connection.rows(
+            "SELECT series_id,entry_id FROM review WHERE source_id=? AND series_id IS NOT NULL", source,
+        ) { getText(0) to getText(1) }.groupBy({ it.first }, { it.second })
+        connection.rows("SELECT id,title FROM series WHERE source_id=? ORDER BY title,id", source) {
+            SavedSeries(getText(0), getText(1), members[getText(0)].orEmpty().toSet())
+        }
+    }
+
+    fun setStatus(source: String, entry: String, status: FileStatus?) = db {
+        require(status != FileStatus.REVIEW)
+        it.execute(
+            """
+            INSERT INTO review(source_id,entry_id,manual_status) VALUES (?,?,?)
+            ON CONFLICT(source_id,entry_id) DO UPDATE SET manual_status=excluded.manual_status
+            """.trimIndent(),
+            source, entry, status?.id,
+        )
+    }
+
+    fun apply(source: String, batch: ReviewBatch) = transaction { connection ->
+        for ((entry, metadata) in batch.metadata) {
+            connection.execute(
+                """
+                INSERT INTO review(source_id,entry_id,category_id,tags_json) VALUES (?,?,?,?)
+                ON CONFLICT(source_id,entry_id) DO UPDATE SET
+                    category_id=excluded.category_id,tags_json=excluded.tags_json
+                """.trimIndent(),
+                source, entry, metadata.category, Json.encodeToString(metadata.tags.distinct()),
+            )
+        }
+        for ((id, title) in batch.titles) {
+            require(title.isNotBlank()) { "Enter a title for every selected series" }
+            connection.execute(
+                "INSERT INTO series VALUES (?,?,?) ON CONFLICT(source_id,id) DO UPDATE SET title=excluded.title",
+                source, id, title.trim(),
+            )
+        }
+        for ((entry, series) in batch.assignments) {
+            connection.execute(
+                """
+                INSERT INTO review(source_id,entry_id,series_id) VALUES (?,?,?)
+                ON CONFLICT(source_id,entry_id) DO UPDATE SET series_id=excluded.series_id
+                """.trimIndent(),
+                source, entry, series,
+            )
+            if (series == null) {
+                connection.execute("INSERT OR IGNORE INTO series_standalone VALUES (?,?)", source, entry)
+            } else {
+                connection.execute("DELETE FROM series_standalone WHERE source_id=? AND entry_id=?", source, entry)
+            }
+        }
+        connection.execute(
+            """
+            DELETE FROM series WHERE source_id=? AND
+                NOT EXISTS (SELECT 1 FROM review WHERE review.source_id=series.source_id AND review.series_id=series.id)
+            """.trimIndent(),
+            source,
+        )
+    }
+
+    fun analysis(source: String, entry: String, revision: String): Analysis? = db {
+        it.rows(
+            """
+            SELECT state,fingerprint,embedding,proposal_json FROM analysis
+            WHERE source_id=? AND entry_id=? AND model_revision=?
+            """.trimIndent(),
+            source, entry, revision,
+        ) {
+            val state = AnalysisState.valueOf(getText(0))
+            val values = textOrNull(3)?.let { Json.decodeFromString<List<String>>(it) }.orEmpty()
+            val proposal = if (state == AnalysisState.READY || state == AnalysisState.UNCERTAIN) {
+                TagProposal(values.first(), values.drop(1), state == AnalysisState.UNCERTAIN)
+            } else null
+            Analysis(state, textOrNull(1), if (isNull(2)) null else decodeVector(getBlob(2)),
+                proposal, if (proposal == null) values.firstOrNull() else null)
+        }.singleOrNull()
+    }
+
+    fun saveAnalysis(source: String, entry: String, revision: String, result: Analysis, capturedMs: Long?) =
+        transaction { connection ->
+            val values = result.proposal?.let { listOf(it.category) + it.tags } ?: listOfNotNull(result.detail)
+            connection.execute(
+                """
+                INSERT INTO analysis VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(source_id,entry_id,model_revision) DO UPDATE SET state=excluded.state,
+                    fingerprint=excluded.fingerprint,embedding=excluded.embedding,proposal_json=excluded.proposal_json
+                """.trimIndent(),
+                source, entry, revision, result.state.name, result.fingerprint,
+                result.embedding?.let(::encodeVector), Json.encodeToString(values),
+            )
+            if (result.embedding != null) {
+                connection.execute(
+                    "UPDATE entries SET captured_ms=? WHERE source_id=? AND id=?", capturedMs, source, entry,
+                )
+            }
+        }
+
+    private fun <T> db(action: (SQLiteConnection) -> T): T = driver.open(path).use {
+        it.execSQL("PRAGMA foreign_keys=ON")
+        it.execSQL("PRAGMA busy_timeout=5000")
+        action(it)
+    }
+
+    private fun <T> transaction(action: (SQLiteConnection) -> T): T = db { connection ->
+        connection.execSQL("BEGIN IMMEDIATE")
+        try {
+            action(connection).also { connection.execSQL("COMMIT") }
+        } catch (error: Throwable) {
+            connection.execSQL("ROLLBACK")
+            throw error
+        }
+    }
+}
+
+private fun SQLiteConnection.execute(sql: String, vararg args: Any?) = prepare(sql).use {
+    it.bind(*args)
+    it.step()
+    Unit
+}
+
+private fun <T> SQLiteConnection.rows(sql: String, vararg args: Any?, row: SQLiteStatement.() -> T): List<T> =
+    prepare(sql).use {
+        it.bind(*args)
+        buildList { while (it.step()) add(it.row()) }
+    }
+
+private fun SQLiteStatement.bind(vararg args: Any?) = args.forEachIndexed { index, value ->
+    val column = index + 1
+    when (value) {
+        null -> bindNull(column)
+        is String -> bindText(column, value)
+        is Long -> bindLong(column, value)
+        is ByteArray -> bindBlob(column, value)
+        else -> error("Invalid SQLite argument")
+    }
+}
+
+private fun SQLiteStatement.textOrNull(index: Int) = if (isNull(index)) null else getText(index)
+private fun SQLiteStatement.longOrNull(index: Int) = if (isNull(index)) null else getLong(index)
+
+private fun encodeVector(vector: FloatArray) = ByteArray(vector.size * 4) { offset ->
+    (vector[offset / 4].toBits() ushr (8 * (offset % 4))).toByte()
+}
+
+private fun decodeVector(blob: ByteArray): FloatArray {
+    require(blob.size % 4 == 0) { "Invalid stored embedding" }
+    return FloatArray(blob.size / 4) { index ->
+        var bits = 0
+        repeat(4) { byte -> bits = bits or ((blob[index * 4 + byte].toInt() and 255) shl (byte * 8)) }
+        Float.fromBits(bits)
+    }
+}

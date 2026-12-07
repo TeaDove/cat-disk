@@ -1,0 +1,2 @@
+.github/native-smoke.sh text eol=lf
+gradlew.bat text eol=crlf

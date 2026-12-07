@@ -1,0 +1,120 @@
+name: Cat Disk native packages
+
+on:
+  push:
+    branches:
+      - ci/cat-disk-native
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cat-disk-native
+  cancel-in-progress: true
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: ARM64
+            task: packageDmg
+            extension: dmg
+            artifact: cat-disk-macos-arm64
+          - os: windows-2025
+            arch: X64
+            task: packageMsi
+            extension: msi
+            artifact: cat-disk-windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CAT_DISK_TEST_FIXTURE_DIR: ${{ github.workspace }}/.github/native-fixtures
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Verify build tools
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
+          java --version
+          jpackage --version
+
+      - name: Locate WiX
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = if ($env:WIX) { Join-Path $env:WIX 'bin' } else { 'C:\Program Files (x86)\WiX Toolset v3.14\bin' }
+          Get-Item (Join-Path $bin 'candle.exe'), (Join-Path $bin 'light.exe')
+          $bin >> $env:GITHUB_PATH
+
+      - name: Set runner-local fixture paths
+        shell: bash
+        run: |
+          printf '%s\n' \
+            "CAT_DISK_TEST_APP_DIR=$RUNNER_TEMP/cat-disk-model" \
+            "CAT_DISK_CI_OUTPUT=$RUNNER_TEMP/cat-disk-output" >> "$GITHUB_ENV"
+
+      - name: Download verified fixture model
+        shell: bash
+        run: |
+          mkdir -p "$CAT_DISK_CI_OUTPUT" "$CAT_DISK_TEST_APP_DIR/models"
+          revision=effcd73adbfc2c8c3bcb7f971447df35d297fefa
+          name=embeddinggemma-2-text-vision-440m.litertlm
+          model="$CAT_DISK_TEST_APP_DIR/models/$revision-$name"
+          repository=https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm
+          curl --fail --location --retry 3 --max-time 480 "$repository/resolve/$revision/$name" --output "$model.part"
+          expected=92dcbea108899e5d6e30d919b0744f90d9967e80c67a4ab5503ac16d54f62eb0
+          actual=$(openssl dgst -sha256 "$model.part" | awk '{print $NF}')
+          test "$actual" = "$expected"
+          mv "$model.part" "$model"
+
+      - name: Test real inference and build installer
+        shell: bash
+        env:
+          PACKAGE_TASK: ${{ matrix.task }}
+        run: |
+          gradle_command=(./gradlew)
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            gradle_command=(cmd.exe /c gradlew.bat)
+          fi
+          MSYS2_ARG_CONV_EXCL='*' "${gradle_command[@]}" --no-daemon --console=plain --continue \
+            :app:desktopTest ":app:$PACKAGE_TASK" 2>&1 | tee "$CAT_DISK_CI_OUTPUT/gradle.log"
+
+      - name: Launch installer contents and verify bundled inference
+        shell: bash
+        env:
+          PACKAGE_EXTENSION: ${{ matrix.extension }}
+        run: bash .github/native-smoke.sh "$PACKAGE_EXTENSION"
+
+      - name: Upload installer
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.artifact }}
+          path: app/build/compose/binaries/main/**/*.${{ matrix.extension }}
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload test and launcher logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.artifact }}-logs
+          path: |
+            ${{ env.CAT_DISK_CI_OUTPUT }}
+            app/build/test-results/desktopTest/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 7
