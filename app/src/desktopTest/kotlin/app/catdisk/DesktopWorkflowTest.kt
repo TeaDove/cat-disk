@@ -220,6 +220,33 @@ class DesktopWorkflowTest {
     }
 
     @Test
+    fun ignoresMatchingEmbeddingsFromThePreviousDecoderRevision() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media")).toFile()
+            val image = BufferedImage(3, 2, BufferedImage.TYPE_INT_RGB).apply { setRGB(0, 0, Color.BLUE.rgb) }
+            check(ImageIO.write(image, "PNG", File(media, "photo.png")))
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val source = Source("fixture", media.path, "Fixture")
+            val catalog = Catalog(platform.catalogPath)
+            val tree = platform.tree(source)
+            val inventory = scan(tree) {}
+            val entry = inventory.entries.single()
+            catalog.saveSource(source)
+            catalog.saveInventory(source.id, inventory)
+
+            val oldRevision = "$MODEL_REVISION/labels-$LABEL_VERSION/exif-time-2"
+            val old = Analysis(AnalysisState.READY, tree.image(entry, 512).fingerprint,
+                floatArrayOf(0f, 1f, 0f, 0f), TagProposal("car", listOf("car")))
+            catalog.saveAnalysis(source.id, entry.id, oldRevision, old, null)
+
+            val refreshed = analyzePhotos(tree, PixelModel, catalog, source, listOf(entry), { false }) {}.single().analysis
+            assertEquals(old.fingerprint, refreshed?.fingerprint)
+            assertContentEquals(floatArrayOf(1f, 0f, 0f, 0f), refreshed?.embedding)
+            assertContentEquals(floatArrayOf(1f, 0f, 0f, 0f), catalog.analysis(source.id, entry.id, CACHE_REVISION)?.embedding)
+        }
+    }
+
+    @Test
     fun scopedAndPartialReviewsPreserveSavedSeriesUntilAllMembersAreAvailable() = runBlocking {
         withTemporaryDirectory { root ->
             val media = Files.createDirectory(root.resolve("media")).toFile()
