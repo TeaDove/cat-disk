@@ -50,5 +50,13 @@ internal val schema = listOf(
         FOREIGN KEY(source_id,entry_id) REFERENCES entries(source_id,id)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS identity_review_archive(
+        archive_id INTEGER PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id),
+        original_entry_id TEXT NOT NULL, stable_entry_id TEXT NOT NULL,
+        manual_status TEXT, category_id TEXT, tags_json TEXT NOT NULL,
+        series_id TEXT, series_title TEXT, standalone INTEGER NOT NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS review_members ON review(source_id,series_id)",
 )

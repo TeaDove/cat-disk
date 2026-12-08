@@ -26,6 +26,7 @@ internal fun desktopDataDirectory(): File {
 }
 
 internal class DesktopTree(selected: Path, scratch: File) : JvmTree(scratch) {
+    private val windows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
     private val root = selected.toAbsolutePath().normalize().let { path ->
         val parent = path.parent?.toRealPath()
         (parent?.resolve(path.fileName) ?: path).toRealPath(NOFOLLOW_LINKS)
@@ -77,7 +78,8 @@ internal class DesktopTree(selected: Path, scratch: File) : JvmTree(scratch) {
         val path = root.resolve(entry.path).normalize()
         check(path.startsWith(root) && path == path.toRealPath()) { "Entry points outside the selected folder or is a link" }
         val attrs = attributes(path)
-        check(identity(path, attrs) == entry.id && !attrs.isSymbolicLink &&
+        val observedId = if (entry.id.startsWith("path:")) pathIdentity(path) else identity(path, attrs)
+        check(observedId == entry.id && !attrs.isSymbolicLink &&
             if (entry.folder) attrs.isDirectory else attrs.isRegularFile) { "Entry changed since the scan" }
         return path
     }
@@ -85,6 +87,10 @@ internal class DesktopTree(selected: Path, scratch: File) : JvmTree(scratch) {
     private fun attributes(path: Path): BasicFileAttributes =
         Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
 
-    private fun identity(path: Path, attrs: BasicFileAttributes) =
-        attrs.fileKey()?.let { "file:$it" } ?: "path:${root.relativize(path).joinToString("/")}"
+    private fun identity(path: Path, attrs: BasicFileAttributes): String {
+        if (windows) WindowsFileIdentity.read(path.toString())?.let { return it }
+        return attrs.fileKey()?.let { "file:$it" } ?: pathIdentity(path)
+    }
+
+    private fun pathIdentity(path: Path) = "path:${root.relativize(path).joinToString("/")}"
 }

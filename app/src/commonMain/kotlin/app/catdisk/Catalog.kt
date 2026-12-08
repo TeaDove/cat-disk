@@ -7,6 +7,7 @@ import androidx.sqlite.execSQL
 import kotlinx.serialization.json.Json
 
 data class SavedSeries(val id: String, val title: String, val members: Set<String>)
+data class InventoryMigration(val entries: Int, val conflicts: Int)
 data class Metadata(val category: String?, val tags: List<String>)
 data class ReviewBatch(
     val metadata: Map<String, Metadata> = emptyMap(),
@@ -88,6 +89,7 @@ class Catalog(private val path: String) {
                 statement.reset()
             }
         }
+        val migration = connection.migratePathEntries(source, scan)
         connection.execute(
             """
             INSERT INTO scan_state VALUES (?,?,?)
@@ -96,6 +98,7 @@ class Catalog(private val path: String) {
             source, if (scan.traversalFinished) 1L else 0L,
             Json.encodeToString(scan.gaps.map { listOf(it.path, it.reason) }),
         )
+        migration
     }
 
     fun reviews(source: String): Map<String, Review> = db {
@@ -171,13 +174,7 @@ class Catalog(private val path: String) {
                 connection.execute("DELETE FROM series_standalone WHERE source_id=? AND entry_id=?", source, entry)
             }
         }
-        connection.execute(
-            """
-            DELETE FROM series WHERE source_id=? AND
-                NOT EXISTS (SELECT 1 FROM review WHERE review.source_id=series.source_id AND review.series_id=series.id)
-            """.trimIndent(),
-            source,
-        )
+        connection.deleteEmptySeries(source)
     }
 
     fun analysis(source: String, entry: String, revision: String): Analysis? = db {
@@ -233,6 +230,125 @@ class Catalog(private val path: String) {
         }
     }
 }
+
+private fun SQLiteConnection.migratePathEntries(source: String, inventory: Inventory): InventoryMigration {
+    if (inventory.entries.none { it.id.startsWith(WINDOWS_FILE_ID_PREFIX) }) return InventoryMigration(0, 0)
+    val previous = rows("SELECT id,kind FROM entries WHERE source_id=? AND id GLOB 'path:*'", source) {
+        getText(0) to getText(1)
+    }.toMap()
+    if (previous.isEmpty()) return InventoryMigration(0, 0)
+
+    var migrated = 0
+    var conflicts = 0
+    for (entry in inventory.entries.asSequence() + inventory.fileAliases.asSequence()) {
+        val oldId = "path:${entry.path}"
+        val kind = if (entry.folder) "folder" else "file"
+        if (!entry.id.startsWith(WINDOWS_FILE_ID_PREFIX) || previous[oldId] != kind) continue
+        if (migratePathReview(source, oldId, entry.id)) conflicts++
+        movePathCache(source, oldId, entry.id)
+        execute("DELETE FROM entries WHERE source_id=? AND id=?", source, oldId)
+        migrated++
+    }
+    if (migrated > 0) deleteEmptySeries(source)
+    return InventoryMigration(migrated, conflicts)
+}
+
+private data class StoredReview(
+    val status: String?,
+    val category: String?,
+    val tags: List<String>,
+    val series: String?,
+    val standalone: Boolean,
+) {
+    val hasMetadata get() = category != null || tags.isNotEmpty()
+    val hasMembership get() = series != null || standalone
+
+    fun conflictsWith(other: StoredReview): Boolean =
+        (status != null && other.status != null && status != other.status) ||
+            (hasMetadata && other.hasMetadata && (category != other.category || tags != other.tags)) ||
+            (hasMembership && other.hasMembership && (series != other.series || standalone != other.standalone))
+}
+
+private fun SQLiteConnection.migratePathReview(source: String, oldId: String, stableId: String): Boolean {
+    val legacy = storedReview(source, oldId) ?: return false
+    val current = storedReview(source, stableId)
+    val conflict = current?.conflictsWith(legacy) == true
+    val metadata = current?.takeIf(StoredReview::hasMetadata) ?: legacy
+    val membership = current?.takeIf(StoredReview::hasMembership) ?: legacy
+    val protection = FileStatus.PROTECTED.id
+    val status = if (current?.status == protection || legacy.status == protection) protection else current?.status ?: legacy.status
+    if (conflict) {
+        archivePathReview(source, oldId, stableId, legacy)
+        if (current != null && current.status != null && current.status != status) {
+            archivePathReview(source, stableId, stableId, current)
+        }
+    }
+    execute(
+        """
+        INSERT INTO review(source_id,entry_id,manual_status,category_id,tags_json,series_id) VALUES (?,?,?,?,?,?)
+        ON CONFLICT(source_id,entry_id) DO UPDATE SET manual_status=excluded.manual_status,
+            category_id=excluded.category_id,tags_json=excluded.tags_json,series_id=excluded.series_id
+        """.trimIndent(),
+        source, stableId, status, metadata.category, Json.encodeToString(metadata.tags), membership.series,
+    )
+    if (membership.standalone) execute("INSERT OR IGNORE INTO series_standalone VALUES (?,?)", source, stableId)
+    execute("DELETE FROM series_standalone WHERE source_id=? AND entry_id=?", source, oldId)
+    execute("DELETE FROM review WHERE source_id=? AND entry_id=?", source, oldId)
+    return conflict
+}
+
+private fun SQLiteConnection.storedReview(source: String, id: String): StoredReview? =
+    rows(
+        """
+        SELECT review.manual_status, review.category_id, COALESCE(review.tags_json,'[]'), review.series_id, standalone.entry_id
+        FROM entries
+        LEFT JOIN review ON review.source_id=entries.source_id AND review.entry_id=entries.id
+        LEFT JOIN series_standalone AS standalone ON standalone.source_id=entries.source_id AND standalone.entry_id=entries.id
+        WHERE entries.source_id=? AND entries.id=? AND (review.entry_id IS NOT NULL OR standalone.entry_id IS NOT NULL)
+        """.trimIndent(),
+        source, id,
+    ) {
+        StoredReview(textOrNull(0), textOrNull(1), Json.decodeFromString<List<String>>(getText(2)), textOrNull(3), !isNull(4))
+    }.singleOrNull()
+
+private fun SQLiteConnection.archivePathReview(source: String, oldId: String, stableId: String, review: StoredReview) =
+    execute(
+        """
+        INSERT INTO identity_review_archive(
+            source_id,original_entry_id,stable_entry_id,manual_status,category_id,tags_json,series_id,series_title,standalone
+        ) VALUES (?,?,?,?,?,?,?,(SELECT title FROM series WHERE source_id=? AND id=?),?)
+        """.trimIndent(),
+        source, oldId, stableId, review.status, review.category, Json.encodeToString(review.tags), review.series,
+        source, review.series, if (review.standalone) 1L else 0L,
+    )
+
+private fun SQLiteConnection.movePathCache(source: String, oldId: String, stableId: String) {
+    execute(
+        """
+        UPDATE entries SET captured_ms=COALESCE(captured_ms,(SELECT captured_ms FROM entries WHERE source_id=? AND id=?))
+        WHERE source_id=? AND id=?
+        """.trimIndent(),
+        source, oldId, source, stableId,
+    )
+    execute(
+        """
+        INSERT INTO analysis
+            SELECT source_id,?,model_revision,state,fingerprint,embedding,proposal_json
+            FROM analysis WHERE source_id=? AND entry_id=?
+        ON CONFLICT(source_id,entry_id,model_revision) DO NOTHING
+        """.trimIndent(),
+        stableId, source, oldId,
+    )
+    execute("DELETE FROM analysis WHERE source_id=? AND entry_id=?", source, oldId)
+}
+
+private fun SQLiteConnection.deleteEmptySeries(source: String) = execute(
+    """
+    DELETE FROM series WHERE source_id=? AND
+        NOT EXISTS (SELECT 1 FROM review WHERE review.source_id=series.source_id AND review.series_id=series.id)
+    """.trimIndent(),
+    source,
+)
 
 private fun SQLiteConnection.execute(sql: String, vararg args: Any?) = prepare(sql).use {
     it.bind(*args)

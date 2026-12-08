@@ -178,7 +178,14 @@ internal class DiskController(
             latest = latest.copy(gaps = latest.gaps + Gap("", error.message ?: "Folder could not be scanned"))
             inventory = latest
         } finally {
-            withContext(NonCancellable + Dispatchers.Default) { catalog.saveInventory(current.id, latest) }
+            val migrated = withContext(NonCancellable + Dispatchers.Default) {
+                val result = catalog.saveInventory(current.id, latest)
+                if (result.entries > 0) catalog.reviews(current.id) to result.conflicts else null
+            }
+            migrated?.let { (updated, conflicts) ->
+                reviews = updated
+                if (conflicts > 0) notice = "Conflicting saved choices for $conflicts old paths were archived in the local catalog."
+            }
         }
     }
 

@@ -3,6 +3,7 @@ package app.catdisk
 import com.drew.imaging.ImageMetadataReader
 import com.drew.metadata.exif.ExifIFD0Directory
 import com.drew.metadata.exif.ExifSubIFDDirectory
+import java.awt.color.ColorSpace
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -40,10 +41,10 @@ private fun readImage(file: File, longestEdge: Int): BufferedImage = ImageIO.cre
 }
 
 private fun orient(image: BufferedImage, orientation: Int): BufferedImage {
-    if (orientation !in 2..8) return image
+    if (orientation !in 2..8 && image.colorModel.colorSpace.type != ColorSpace.TYPE_CMYK) return image
     val w = image.width
     val h = image.height
-    val output = if (orientation >= 5) BufferedImage(h, w, BufferedImage.TYPE_INT_ARGB)
+    val output = if (orientation in 5..8) BufferedImage(h, w, BufferedImage.TYPE_INT_ARGB)
     else BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
 
     for (y in 0 until h) {
@@ -55,7 +56,8 @@ private fun orient(image: BufferedImage, orientation: Int): BufferedImage {
                 5 -> y to x
                 6 -> h - 1 - y to x
                 7 -> h - 1 - y to w - 1 - x
-                else -> y to w - 1 - x
+                8 -> y to w - 1 - x
+                else -> x to y
             }
             output.setRGB(targetX, targetY, image.getRGB(x, y))
         }

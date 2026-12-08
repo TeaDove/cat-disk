@@ -1,6 +1,7 @@
 package app.catdisk
 
 import java.awt.Color
+import java.awt.color.ColorSpace
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -299,10 +300,13 @@ class DesktopWorkflowTest {
             val first = Files.createDirectory(media.resolve("A")).resolve("photo.jpg")
             val second = Files.createDirectory(media.resolve("B")).resolve("photo.jpg")
             jpeg(first.toFile(), Color.BLUE, "2024:02:29 10:00:00")
+            val windows = System.getProperty("os.name").startsWith("Windows")
+            val ntfs = windows && Files.getFileStore(media).type().equals("NTFS", ignoreCase = true)
+            if (windows && System.getenv("GITHUB_ACTIONS") == "true") assertTrue(ntfs, "Expected NTFS on Windows CI")
             try {
                 Files.createLink(second, first)
             } catch (error: IOException) {
-                if (!System.getProperty("os.name").startsWith("Windows")) throw error
+                if (!windows || ntfs) throw error
                 assumeNoException(error)
             }
 
@@ -310,7 +314,9 @@ class DesktopWorkflowTest {
             val source = Source("fixture", media.toString(), "Fixture")
             val tree = platform.tree(source)
             val inventory = scan(tree) {}
-            if (System.getProperty("os.name").startsWith("Windows")) {
+            if (ntfs) {
+                assertTrue(inventory.entries.filterNot(Entry::folder).single().id.startsWith(WINDOWS_FILE_ID_PREFIX))
+            } else if (windows) {
                 assumeTrue(inventory.entries.filterNot(Entry::folder).none { it.id.startsWith("path:") })
             }
             assertEquals(1, inventory.fileAliases.size)
@@ -334,6 +340,81 @@ class DesktopWorkflowTest {
             assertEquals("B/photo.jpg", after.single().entry.path)
             assertNotNull(after.single().analysis?.embedding)
             assertEquals(1, catalog.inventory(source.id).entries.count { !it.folder })
+        }
+    }
+
+    @Test
+    fun windowsIdentityTransfersLegacyDataAndSurvivesALongPathRename() = runBlocking {
+        assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media"))
+            val ntfs = Files.getFileStore(media).type().equals("NTFS", ignoreCase = true)
+            if (System.getenv("GITHUB_ACTIONS") == "true") assertTrue(ntfs, "Expected NTFS on Windows CI")
+            assumeTrue(ntfs)
+            val original = media.resolve("before.jpg")
+            jpeg(original.toFile(), Color.BLUE, "2024:02:29 10:00:00")
+            val selection = DesktopServices(root.resolve("app").toFile())
+            val source = Source("fixture", media.toString(), "Fixture")
+            val catalog = Catalog(selection.catalogPath)
+            val tree = selection.tree(source)
+            val previousId = "path:before.jpg"
+            catalog.saveSource(source)
+            catalog.saveInventory(source.id, Inventory(listOf(Entry(previousId, null, "before.jpg", false, Files.size(original), null))))
+            catalog.apply(source.id, ReviewBatch(
+                metadata = mapOf(previousId to Metadata("water", listOf("lake"))),
+                assignments = mapOf(previousId to "saved"), titles = mapOf("saved" to "Saved"),
+            ))
+
+            val initial = scan(tree) {}
+            val stable = initial.entries.single().id
+            assertTrue(stable.startsWith(WINDOWS_FILE_ID_PREFIX))
+            val oldReview = catalog.reviews(source.id).getValue(previousId)
+            assertEquals(InventoryMigration(1, 0), catalog.saveInventory(source.id, initial))
+            assertEquals(mapOf(stable to oldReview), catalog.reviews(source.id))
+            val deep = (1..5).fold(media) { parent, index ->
+                Files.createDirectory(parent.resolve("folder-$index-" + "x".repeat(55)))
+            }
+            val renamed = Files.move(original, deep.resolve("renamed.jpg"))
+            assertTrue(renamed.toString().length > 260)
+            val rescanned = scan(tree) {}
+            assertEquals(stable, rescanned.entries.single { !it.folder }.id)
+            assertEquals(InventoryMigration(0, 0), catalog.saveInventory(source.id, rescanned))
+
+            val reopened = Catalog(selection.catalogPath)
+            assertEquals(oldReview, reopened.reviews(source.id).getValue(stable))
+            assertEquals(SavedSeries("saved", "Saved", setOf(stable)), reopened.series(source.id).single())
+            assertEquals(AnalysisState.READY, analyzePhotos(
+                tree, PixelModel, reopened, source, DiskIndex(rescanned, reopened.reviews(source.id)).files(null), { false },
+            ) {}.single().analysis?.state)
+        }
+    }
+
+    @Test
+    fun normalizesACmykJpegBeforeWritingThePng() = runBlocking {
+        withTemporaryDirectory { root ->
+            val directory = Files.createDirectory(root.resolve("media"))
+            val photo = directory.resolve("cmyk.jpg")
+            javaClass.getResourceAsStream("/app/catdisk/cmyk.jpg").use { Files.copy(checkNotNull(it), photo) }
+            assertEquals(ColorSpace.TYPE_CMYK, ImageIO.read(photo.toFile()).colorModel.colorSpace.type)
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val source = Source("fixture", directory.toString(), "Fixture")
+            val catalog = Catalog(platform.catalogPath)
+            val tree = platform.tree(source)
+            val inventory = scan(tree) {}
+            val entry = inventory.entries.single()
+            catalog.saveSource(source)
+            catalog.saveInventory(source.id, inventory)
+
+            val decoded = ImageIO.read(tree.image(entry, 8).png.inputStream())
+            assertEquals(8, decoded.width)
+            assertEquals(4, decoded.height)
+            val left = Color(decoded.getRGB(1, 1))
+            val right = Color(decoded.getRGB(6, 1))
+            assertTrue(left.red > left.blue)
+            assertTrue(right.blue > right.red)
+            val result = analyzePhotos(tree, PixelModel, catalog, source, listOf(entry), { false }) {}.single()
+            assertEquals(AnalysisState.READY, result.analysis?.state)
+            assertNotNull(result.analysis?.embedding)
         }
     }
 

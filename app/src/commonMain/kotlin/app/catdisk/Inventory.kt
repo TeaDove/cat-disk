@@ -5,6 +5,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlin.time.TimeSource
 
+internal const val WINDOWS_FILE_ID_PREFIX = "win-file:"
+
 data class Source(val id: String, val locator: String, val name: String)
 
 data class Entry(
