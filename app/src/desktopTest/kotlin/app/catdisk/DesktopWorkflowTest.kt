@@ -99,6 +99,50 @@ class DesktopWorkflowTest {
     }
 
     @Test
+    fun movingOnePhotoKeepsTheSavedSeriesAndItsUntouchedMember() = runBlocking {
+        withTemporaryDirectory { root ->
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val source = Source("fixture", root.toString(), "Fixture")
+            val catalog = Catalog(platform.catalogPath)
+            val entries = (1..4).map { Entry("p$it", null, "photo-$it.jpg", false, 1, null) }
+            val photos = entries.map { PhotoResult(it) }
+            catalog.saveSource(source)
+            catalog.saveInventory(source.id, Inventory(entries, traversalFinished = true))
+            catalog.apply(source.id, ReviewBatch(
+                metadata = mapOf("p2" to Metadata("water", listOf("water"))),
+                assignments = mapOf("p1" to "a", "p2" to "a", "p3" to "b", "p4" to "b"),
+                titles = mapOf("a" to "A", "b" to "B"),
+            ))
+            val untouched = catalog.reviews(source.id).getValue("p2")
+
+            fun review(db: Catalog) = buildDraft(photos, db.reviews(source.id), db.series(source.id), platform)
+
+            val moved = review(catalog).move(setOf("p1"), "b")
+            assertEquals(ReviewBatch(assignments = mapOf("p1" to "b")), moved.batch())
+            catalog.apply(source.id, moved.batch())
+
+            val reopened = Catalog(platform.catalogPath)
+            assertEquals(untouched, reopened.reviews(source.id).getValue("p2"))
+            assertFalse(untouched.standalone)
+            assertEquals(listOf(SavedSeries("a", "A", setOf("p2")), SavedSeries("b", "B", setOf("p1", "p3", "p4"))),
+                reopened.series(source.id))
+
+            val remaining = review(reopened)
+            val renamed = remaining.edit(remaining.groups.single { it.id == "a" }.copy(title = "Remaining"))
+            assertEquals(ReviewBatch(titles = mapOf("a" to "Remaining")), renamed.batch())
+            reopened.apply(source.id, renamed.batch())
+            assertEquals(SavedSeries("a", "Remaining", setOf("p2")), reopened.series(source.id).single { it.id == "a" })
+            assertEquals(untouched, reopened.reviews(source.id).getValue("p2"))
+
+            val dissolved = review(reopened).move(setOf("p2"), null)
+            assertEquals(ReviewBatch(assignments = mapOf("p2" to null)), dissolved.batch())
+            reopened.apply(source.id, dissolved.batch())
+            assertEquals("b", reopened.series(source.id).single().id)
+            assertTrue(reopened.reviews(source.id).getValue("p2").standalone)
+        }
+    }
+
+    @Test
     fun malformedExifTimeLeavesUsablePhotosStandalone() = runBlocking {
         withTemporaryDirectory { root ->
             val media = Files.createDirectory(root.resolve("media")).toFile()
@@ -263,6 +307,32 @@ class DesktopWorkflowTest {
             assertEquals("B/photo.jpg", after.single().entry.path)
             assertNotNull(after.single().analysis?.embedding)
             assertEquals(1, catalog.inventory(source.id).entries.count { !it.folder })
+        }
+    }
+
+    @Test
+    fun reportsAStandardTgaInPhotoReview() = runBlocking {
+        withTemporaryDirectory { root ->
+            val media = Files.createDirectory(root.resolve("media")).toFile()
+            val image = ByteBuffer.allocate(47).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put(2, 2)
+                putShort(12, 1)
+                putShort(14, 1)
+                put(16, 24)
+                position(18)
+                put(byteArrayOf(0, 0, 0x7f))
+                putInt(0)
+                putInt(0)
+                put("TRUEVISION-XFILE.\u0000".encodeToByteArray())
+            }.array()
+            File(media, "photo.TGA").writeBytes(image)
+            File(media, "notes.txt").writeText("TGA export instructions")
+            val platform = DesktopServices(root.resolve("app").toFile())
+            val tree = platform.tree(Source("fixture", media.path, "Fixture"))
+            val result = manualPhotos(tree, scan(tree) {}.entries).single()
+
+            assertEquals("photo.TGA", result.entry.name)
+            assertEquals(AnalysisState.UNSUPPORTED, result.analysis?.state)
         }
     }
 

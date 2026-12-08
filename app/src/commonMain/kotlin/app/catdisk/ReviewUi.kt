@@ -122,14 +122,14 @@ internal fun AnalysisReviewScreen(disk: DiskController, draft: PhotoReviewDraft)
                 Text("Photo series", style = MaterialTheme.typography.titleMedium)
             }
             items(visibleGroups, key = { "group:${it.id}" }) { group ->
-                SeriesCard(disk, draft, group, entries, picked, enabled) { member ->
+                SeriesCard(disk, draft, group, preview, entries, picked, enabled) { member ->
                     picked = if (member in picked) picked - member else picked + member
                 }
             }
 
             item { Text("Individual photos", style = MaterialTheme.typography.titleMedium) }
             items(draft.photos, key = { "photo:${it.id}" }) { photo ->
-                PhotoCard(disk, draft, photo, photo.id in picked, enabled) {
+                PhotoCard(disk, draft, photo, preview, photo.id in picked, enabled) {
                     picked = if (photo.id in picked) picked - photo.id else picked + photo.id
                 }
             }
@@ -137,31 +137,51 @@ internal fun AnalysisReviewScreen(disk: DiskController, draft: PhotoReviewDraft)
     }
 
     confirmation?.let { approved ->
-        val changes = approved.batch
-        AlertDialog(
-            onDismissRequest = { confirmation = null },
-            title = { Text("Apply changes to the catalog?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${changes.metadata.size} photo metadata changes · ${changes.titles.size} series titles · ${changes.assignments.size} memberships")
-                    membershipNotice(approved)?.let { Text(it) }
-                }
-            },
-            dismissButton = { TextButton({ confirmation = null }) { Text("Cancel") } },
-            confirmButton = {
-                Button({
-                    confirmation = null
-                    disk.applyDraft(changes)
-                }, enabled = enabled) { Text("Apply changes") }
-            },
-        )
+        ReviewConfirmation(approved, draft.saved, entries, enabled, { confirmation = null }) {
+            confirmation = null
+            disk.applyDraft(approved.batch)
+        }
     }
 }
 
+@Composable
+private fun ReviewConfirmation(
+    preview: ReviewPreview,
+    saved: Map<String, SavedSeries>,
+    entries: Map<String, Entry>,
+    enabled: Boolean,
+    close: () -> Unit,
+    apply: () -> Unit,
+) {
+    val changes = preview.batch
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Apply changes to the catalog?") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Text("${changes.metadata.size} photo metadata changes · ${changes.titles.size} series titles · ${changes.assignments.size} memberships")
+                    membershipNotice(preview)?.let { Text(it) }
+                }
+                items(changes.assignments.entries.toList(), key = { it.key }) { (member, target) ->
+                    val name = entries.getValue(member).name
+                    val title = target?.let { seriesTitle(it, preview, saved) }
+                    Text(if (title == null) "$name becomes standalone" else "$name joins $title")
+                }
+            }
+        },
+        dismissButton = { TextButton(close) { Text("Cancel") } },
+        confirmButton = { Button(apply, enabled = enabled) { Text("Apply changes") } },
+    )
+}
+
+private fun seriesTitle(id: String, preview: ReviewPreview, saved: Map<String, SavedSeries>): String =
+    preview.batch.titles[id] ?: saved.getValue(id).title
+
 private fun membershipNotice(preview: ReviewPreview): String? =
     preview.heldMembershipChanges.takeIf { it > 0 }?.let { count ->
-        "$count membership selections will be skipped. These selections involve excluded series " +
-            "or would leave fewer than two photos in a series."
+        "$count requested membership changes will be skipped. They involve an excluded series " +
+            "or a new series with fewer than two photos."
     }
 
 @Composable
@@ -180,6 +200,7 @@ private fun SeriesCard(
     disk: DiskController,
     draft: PhotoReviewDraft,
     group: SeriesDraft,
+    preview: ReviewPreview,
     entries: Map<String, Entry>,
     picked: Set<String>,
     enabled: Boolean,
@@ -208,6 +229,12 @@ private fun SeriesCard(
                 else -> "${members.size} photos"
             }
             Text(groupStatus, style = MaterialTheme.typography.labelLarge)
+            val afterApply = preview.membersBySeries[group.id].orEmpty()
+            if (afterApply.size != members.size || !members.containsAll(afterApply)) {
+                val count = afterApply.size
+                val caption = if (count == 1) "One photo after applying" else "$count photos after applying"
+                Text(caption, style = MaterialTheme.typography.bodySmall)
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(members.filter { it in entries }, key = { it }) { id ->
                     val entry = entries.getValue(id)
@@ -258,6 +285,7 @@ private fun PhotoCard(
     disk: DiskController,
     draft: PhotoReviewDraft,
     photo: PhotoDraft,
+    preview: ReviewPreview,
     picked: Boolean,
     enabled: Boolean,
     togglePick: () -> Unit,
@@ -299,6 +327,11 @@ private fun PhotoCard(
                 OptionMenu(series?.title ?: "Standalone", targets, canEditMembership && targets.size > 1) {
                     disk.updateDraft(draft.move(setOf(entry.id), it))
                 }
+            }
+            if (entry.id in preview.heldMemberships) {
+                val title = preview.heldMemberships[entry.id]?.let { seriesTitle(it, preview, draft.saved) }
+                Text(if (title == null) "Stays outside any series after applying" else "Stays in $title after applying",
+                    style = MaterialTheme.typography.bodySmall)
             }
         }
     }

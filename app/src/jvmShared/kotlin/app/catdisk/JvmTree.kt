@@ -53,7 +53,7 @@ private val supportedExtensions = setOf("jpeg", "jpg", "jpe", "jfif", "png", "we
 private val unsupportedExtensions = setOf(
     "apng", "avif", "bmp", "cr2", "cr3", "dng", "gif", "heic", "heif", "ico",
     "j2c", "j2k", "jp2", "jpc", "jpf", "jph", "jpm", "jpx", "jxl", "nef", "orf",
-    "pam", "pbm", "pfm", "pgm", "pnm", "ppm", "psb", "psd", "raf", "raw", "svg", "tif", "tiff",
+    "pam", "pbm", "pfm", "pgm", "pnm", "ppm", "psb", "psd", "raf", "raw", "svg", "tga", "tif", "tiff",
 )
 private val netpbmHeader = Regex("""^(?:P[1-6]\s+[0-9#]|P7[ \t]*\r?\n|P[Ff]\s+[0-9])""")
 

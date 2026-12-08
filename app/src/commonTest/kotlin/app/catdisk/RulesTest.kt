@@ -116,7 +116,7 @@ class RulesTest {
             mapOf(saved.id to saved),
         )
         val moved = draft.move(setOf("a"), "new").move(setOf("b"), null)
-        assertEquals(mapOf("a" to "new", "b" to null, "c" to null, "d" to "new", "e" to "new"), moved.batch().assignments)
+        assertEquals(mapOf("a" to "new", "b" to null, "d" to "new", "e" to "new"), moved.batch().assignments)
         val excluded = moved.edit(moved.groups.first().copy(include = false))
         assertEquals(mapOf("d" to "new", "e" to "new"), excluded.batch().assignments)
     }
@@ -130,7 +130,7 @@ class RulesTest {
             mapOf(saved.id to saved),
         )
         val moved = draft.move(setOf("a"), "new")
-        assertEquals(mapOf("a" to "new", "b" to null, "c" to "new", "d" to "new"), moved.batch().assignments)
+        assertEquals(mapOf("a" to "new", "c" to "new", "d" to "new"), moved.batch().assignments)
         val excluded = moved.edit(moved.groups.last().copy(include = false))
         assertEquals(ReviewBatch(), excluded.batch())
     }
@@ -146,32 +146,54 @@ class RulesTest {
         val edited = draft.edit(editedPhoto).edit(draft.groups.single { it.id == "b" }.copy(include = false))
 
         assertEquals(ReviewBatch(metadata = mapOf("a1" to editedPhoto.metadata)), edited.batch())
-        assertEquals(2, edited.preview().heldMembershipChanges)
+        assertEquals(mapOf("a1" to "a", "b1" to "b"), edited.preview().heldMemberships)
     }
 
     @Test
-    fun rollsBackChainedInvalidMovesAndKeepsIndependentSelections() {
+    fun rollsBackInvalidDestinationsAndKeepsIndependentMovesFromTheSameSeries() {
         val saved = listOf(
             SavedSeries("a", "A", setOf("a1", "a2", "a3")),
             SavedSeries("b", "B", setOf("b1", "b2", "b3")),
             SavedSeries("d", "D", setOf("d1", "d2")),
         )
-        val draft = seriesReview(saved, listOf("g", "u", "v", "w"))
+        val draft = seriesReview(saved, listOf("u", "v", "w"))
             .newSeries("c", "C", setOf("a1", "b1"))
             .newSeries("x", "X", setOf("a2", "d1"))
-            .newSeries("y", "Y", setOf("d2", "g"))
+            .newSeries("y", "Y", setOf("d2", "b2"))
             .newSeries("kept", "Kept", setOf("u", "v"))
             .move(setOf("a3", "w"), null)
         val edited = draft.edit(draft.groups.single { it.id == "b" }.copy(include = false))
             .edit(draft.groups.single { it.id == "a" }.copy(title = "Renamed"))
         val expected = ReviewBatch(
-            assignments = mapOf("u" to "kept", "v" to "kept", "w" to null),
-            titles = mapOf("a" to "Renamed", "kept" to "Kept"),
+            assignments = mapOf("a2" to "x", "d1" to "x", "a3" to null, "u" to "kept", "v" to "kept", "w" to null),
+            titles = mapOf("a" to "Renamed", "x" to "X", "kept" to "Kept"),
         )
 
-        assertEquals(expected, edited.batch())
-        assertEquals(7, edited.preview().heldMembershipChanges)
+        val preview = edited.preview()
+        assertEquals(expected, preview.batch)
+        assertEquals(mapOf("a1" to "a", "b1" to "b", "b2" to "b", "d2" to "d"), preview.heldMemberships)
+        assertEquals(mapOf(
+            "a" to setOf("a1"), "b" to setOf("b1", "b2", "b3"), "d" to setOf("d2"),
+            "x" to setOf("a2", "d1"), "kept" to setOf("u", "v"),
+        ), preview.membersBySeries.mapValues { it.value.toSet() })
         assertEquals(expected, edited.copy(groups = edited.groups.reversed()).batch())
+
+        val includedAgain = edited.edit(edited.groups.single { it.id == "b" }.copy(include = true)).preview()
+        assertEquals(draft.batch().assignments, includedAgain.batch.assignments)
+        assertEquals(0, includedAgain.heldMembershipChanges)
+    }
+
+    @Test
+    fun acceptsMovesIntoAnExistingSeriesWithOneRemainingPhoto() {
+        val saved = listOf(
+            SavedSeries("a", "A", setOf("a1")),
+            SavedSeries("b", "B", setOf("b1", "b2")),
+        )
+        val preview = seriesReview(saved).move(setOf("a1"), "b").move(setOf("b1"), "a").preview()
+
+        assertEquals(ReviewBatch(assignments = mapOf("a1" to "b", "b1" to "a")), preview.batch)
+        assertEquals(listOf("b1"), preview.membersBySeries.getValue("a"))
+        assertEquals(0, preview.heldMembershipChanges)
     }
 
     private fun seriesReview(saved: List<SavedSeries>, ungrouped: List<String> = emptyList()) = PhotoReviewDraft(
@@ -212,6 +234,7 @@ class RulesTest {
             ),
             direct.batch(),
         )
+        assertEquals(editable.members, direct.preview().membersBySeries.getValue(editable.id).toSet())
     }
 
     private fun reviewPhoto(id: String) = PhotoDraft(

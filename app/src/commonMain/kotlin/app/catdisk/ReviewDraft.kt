@@ -18,7 +18,13 @@ data class SeriesDraft(
     val include: Boolean = true,
 )
 
-internal data class ReviewPreview(val batch: ReviewBatch, val heldMembershipChanges: Int)
+internal data class ReviewPreview(
+    val batch: ReviewBatch,
+    val heldMemberships: Map<String, String?>,
+    val membersBySeries: Map<String, List<String>>,
+) {
+    val heldMembershipChanges get() = heldMemberships.size
+}
 
 data class PhotoReviewDraft(
     val photos: List<PhotoDraft>,
@@ -84,28 +90,19 @@ data class PhotoReviewDraft(
         val selected = requested.filter { (member, target) ->
             val original = originalGroups[member]
             (original == null || original in allowedGroups) && (target == null || target in allowedGroups)
-        }.toMutableMap()
-        val protectedGroups = (requested.keys - selected.keys).mapNotNullTo(hashSetOf()) { member ->
-            originalGroups[member]?.takeIf(allowedGroups::contains)
         }
-        retainValidMoves(originalGroups, selected, protectedGroups)
-
-        val members = (originalGroups + selected).entries.filter { it.value != null }
+        val selectedCounts = selected.values.filterNotNull().groupingBy { it }.eachCount()
+        val assignments = selected.filterValues { target ->
+            target == null || target in saved || selectedCounts.getValue(target) >= 2
+        }
+        val members = (originalGroups + assignments).entries.filter { it.value != null }
             .groupBy({ requireNotNull(it.value) }, Map.Entry<String, String?>::key)
-        val assignments = selected.toMutableMap()
-        val titles = mutableMapOf<String, String>()
-        for (group in editableGroups) {
-            val remaining = members[group.id].orEmpty()
-            val original = saved[group.id]
-            if (remaining.size >= 2 && original?.title != group.title.trim()) {
-                titles[group.id] = group.title.trim()
-            }
-            if (remaining.size == 1 && group.id !in protectedGroups &&
-                original?.members?.any(selected::containsKey) == true) {
-                assignments[remaining.single()] = null
-            }
-        }
-        return ReviewPreview(ReviewBatch(metadata, assignments, titles), requested.size - selected.size)
+        val titles = editableGroups.mapNotNull { group ->
+            val title = group.title.trim()
+            (group.id to title).takeIf { group.id in members && saved[group.id]?.title != title }
+        }.toMap()
+        val held = (requested.keys - assignments.keys).associateWith(originalGroups::get)
+        return ReviewPreview(ReviewBatch(metadata, assignments, titles), held, members)
     }
 
     private fun membershipRequests(originalGroups: Map<String, String>): Map<String, String?> =
@@ -116,26 +113,6 @@ data class PhotoReviewDraft(
             val target = groupByMember[id]?.id
             if (target != null && target != originalGroups[id]) id to target else null
         }.toMap()
-}
-
-private fun retainValidMoves(
-    originalGroups: Map<String, String>,
-    selected: MutableMap<String, String?>,
-    protectedGroups: MutableSet<String>,
-) {
-    while (true) {
-        val sizes = (originalGroups + selected).values.filterNotNull().groupingBy { it }.eachCount()
-        val rejected = selected.filter { (member, target) ->
-            val original = originalGroups[member]
-            (target != null && sizes.getOrElse(target) { 0 } < 2) ||
-                (original != null && original in protectedGroups && sizes.getOrElse(original) { 0 } < 2)
-        }.keys
-        if (rejected.isEmpty()) return
-        for (member in rejected) {
-            selected.remove(member)
-            originalGroups[member]?.let(protectedGroups::add)
-        }
-    }
 }
 
 internal fun buildDraft(
